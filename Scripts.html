@@ -17,6 +17,7 @@
     currentReceivables: [],
     currentIncomes: [],
     currentContacts: [],
+    currentPayments: [],
     currentDashboard: null,
     receivableFilter: 'ALL',
     paymentFilter: 'ALL',
@@ -24,7 +25,9 @@
     contactFilter: 'ALL',
     reportMonth: String(new Date().getMonth() + 1),
     reportYear: String(new Date().getFullYear()),
-    paymentOptions: { debts: [], receivables: [] }
+    paymentOptions: { debts: [], receivables: [] },
+    isSubmittingPayment: false,
+    activePayRequestKey: ''
   };
 
   const DASHBOARD_CHARTS = {
@@ -154,6 +157,10 @@
     if (h < 15) return 'Selamat Siang';
     if (h < 19) return 'Selamat Sore';
     return 'Selamat Malam';
+  }
+
+  function buildPayRequestKey(prefix, targetId, amount, dateStr) {
+    return 'RK-' + [prefix || 'PAY', targetId || '', amount || 0, dateStr || '', Date.now()].join('-');
   }
 
   function openNotificationsModal() {
@@ -321,9 +328,32 @@
 
   function closeModal() {
     document.getElementById('appModal').classList.remove('show');
+    APP_STATE.isSubmittingPayment = false;
+    APP_STATE.activePayRequestKey = '';
   }
 
- /* ================= KOMUNIKASI BACKEND ================= */
+  function refreshAfterPaymentChange(targetPageKey) {
+    if (targetPageKey && PAGE_TO_DEBT_CATEGORY[targetPageKey]) {
+      loadDebtCategoryView(targetPageKey);
+    } else if (APP_STATE.activePage && PAGE_TO_DEBT_CATEGORY[APP_STATE.activePage]) {
+      loadDebtCategoryView(APP_STATE.activePage);
+    }
+    if (APP_STATE.activePage === 'piutang') {
+      loadReceivablesView();
+    }
+    if (APP_STATE.activePage === 'pembayaran') {
+      loadPaymentsView();
+    } else {
+      callServer('getPaymentFormOptions', [], { loading: false }).then(function (optRes) {
+        if (optRes && optRes.success && optRes.data) APP_STATE.paymentOptions = optRes.data;
+      }).catch(function () {});
+    }
+    if (APP_STATE.activePage === 'dashboard') {
+      loadDashboardView();
+    }
+  }
+
+  /* ================= KOMUNIKASI BACKEND ================= */
   function callServer(functionName, argsArray, options) {
     const opts = options || {};
     if (opts.loading !== false) showLoading(opts.loadingText || 'Memuat data...');
@@ -724,7 +754,11 @@
       ? '<div class="empty-state">Belum ada data ' + escapeHtml(kategori) + '</div>'
       : '<div class="table-responsive"><table class="data-table"><thead><tr><th>Nama Utang</th><th>Kreditur</th><th>Frekuensi</th><th>Cicilan</th><th>Total</th><th>Sisa</th><th>Status</th><th>Aksi</th></tr></thead><tbody>' +
         items.map(function (item) {
-          return '<tr><td><strong>' + escapeHtml(item.nama_utang) + '</strong></td><td>' + escapeHtml(item.creditor_name) + '</td><td>' + escapeHtml(item.frekuensi) + '</td><td>' + formatRupiah(item.nominal_cicilan) + '</td><td><strong>' + formatRupiah(item.total_kewajiban) + '</strong></td><td><strong style="color:#C6A66B;">' + formatRupiah(item.sisa_kewajiban) + '</strong></td><td>' + getStatusBadgeHtml(item.status) + '</td><td style="white-space:nowrap;"><button class="btn btn-outline btn-sm" onclick="openDebtDetailModal(\'' + item.debt_id + '\')">Detail</button> ' + (item.sisa_kewajiban > 0 ? '<button class="btn btn-primary btn-sm" onclick="openPayDebtModal(\'' + pageKey + '\', \'' + item.debt_id + '\')">Bayar</button> ' : '') + '<button class="btn btn-outline btn-sm" onclick="openEditDebtModal(\'' + pageKey + '\', \'' + item.debt_id + '\')">Edit</button> <button class="btn btn-outline btn-sm" style="color:#F0B5B5;" onclick="confirmDeleteDebt(\'' + pageKey + '\', \'' + item.debt_id + '\', \'' + escapeHtml(item.nama_utang) + '\')">Hapus</button></td></tr>';
+          const isPaidOff = (Number(item.sisa_kewajiban) || 0) <= 0 || String(item.status || '').toLowerCase() === 'lunas';
+          const payBtn = isPaidOff
+            ? ''
+            : '<button class="btn btn-primary btn-sm" onclick="openPayDebtModal(\'' + pageKey + '\', \'' + item.debt_id + '\')">Bayar</button> ';
+          return '<tr><td><strong>' + escapeHtml(item.nama_utang) + '</strong></td><td>' + escapeHtml(item.creditor_name) + '</td><td>' + escapeHtml(item.frekuensi) + '</td><td>' + formatRupiah(item.nominal_cicilan) + '</td><td><strong>' + formatRupiah(item.total_kewajiban) + '</strong></td><td><strong style="color:#C6A66B;">' + formatRupiah(item.sisa_kewajiban) + '</strong></td><td>' + getStatusBadgeHtml(isPaidOff ? 'Lunas' : item.status) + '</td><td style="white-space:nowrap;"><button class="btn btn-outline btn-sm" onclick="openDebtDetailModal(\'' + item.debt_id + '\')">Detail</button> ' + payBtn + '<button class="btn btn-outline btn-sm" onclick="openEditDebtModal(\'' + pageKey + '\', \'' + item.debt_id + '\')">Edit</button> <button class="btn btn-outline btn-sm" style="color:#F0B5B5;" onclick="confirmDeleteDebt(\'' + pageKey + '\', \'' + item.debt_id + '\', \'' + escapeHtml(item.nama_utang) + '\')">Hapus</button></td></tr>';
         }).join('') + '</tbody></table></div>';
 
     container.innerHTML = summaryHtml + '<div class="glass-panel"><div class="panel-header"><div class="panel-title">Daftar ' + escapeHtml(kategori) + '</div><button class="btn btn-primary btn-sm" onclick="openAddDebtModal(\'' + pageKey + '\')">+ Tambah ' + escapeHtml(kategori) + '</button></div>' + bodyHtml + '</div>';
@@ -850,19 +884,57 @@
   function openPayDebtModal(pageKey, debtId) {
     const item = (APP_STATE.currentDebts[PAGE_TO_DEBT_CATEGORY[pageKey]] || []).find(function (d) { return d.debt_id === debtId; });
     if (!item) return;
+    const sisa = Number(item.sisa_kewajiban) || 0;
+    if (sisa <= 0 || String(item.status || '').toLowerCase() === 'lunas') {
+      showToast('Hutang ini sudah lunas.', 'info');
+      return;
+    }
+    const today = getTodayInputDate();
+    const defaultNom = Math.min(Number(item.nominal_cicilan) || sisa, sisa);
+    APP_STATE.isSubmittingPayment = false;
+    APP_STATE.activePayRequestKey = buildPayRequestKey('DEBT', debtId, defaultNom, today);
+
     openModal('Bayar Hutang',
-      '<div class="form-group"><label class="form-label">Tanggal *</label><input id="pDebtDate" type="date" value="' + getTodayInputDate() + '" class="form-control"></div>' +
-      '<div class="form-group"><label class="form-label">Nominal (Rp) *</label><input id="pDebtAmount" type="number" min="1" max="' + item.sisa_kewajiban + '" value="' + Math.min(item.nominal_cicilan, item.sisa_kewajiban) + '" class="form-control"></div>' +
+      '<div class="form-group"><label class="form-label">Tanggal *</label><input id="pDebtDate" type="date" value="' + today + '" class="form-control"></div>' +
+      '<div class="form-group"><label class="form-label">Nominal (Rp) *</label><input id="pDebtAmount" type="number" min="1" max="' + sisa + '" value="' + defaultNom + '" class="form-control"></div>' +
       '<div class="form-group"><label class="form-label">Metode *</label><select id="pDebtMethod" class="form-control"><option value="Transfer">Transfer</option><option value="Tunai">Tunai</option><option value="QRIS">QRIS</option><option value="Lainnya">Lainnya</option></select></div>' +
       '<div class="form-group"><label class="form-label">Keterangan</label><textarea id="pDebtNote" class="form-control" rows="2"></textarea></div>',
-      '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-primary" onclick="submitPayDebt(\'' + pageKey + '\', \'' + debtId + '\')">Konfirmasi</button>'
+      '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button id="btnSubmitPayDebt" class="btn btn-primary" onclick="submitPayDebt(\'' + pageKey + '\', \'' + debtId + '\')">Konfirmasi</button>'
     );
   }
 
   function submitPayDebt(pageKey, debtId) {
-    callServer('recordDebtPayment', [{ debt_id: debtId, tanggal_transaksi: document.getElementById('pDebtDate').value, nominal: Number(document.getElementById('pDebtAmount').value), metode: document.getElementById('pDebtMethod').value, keterangan: document.getElementById('pDebtNote').value.trim() }], { loadingText: 'Memproses...' }).then(function (res) {
-      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadDebtCategoryView(pageKey); }
-      else showToast((res && res.message) || 'Gagal.', 'error');
+    if (APP_STATE.isSubmittingPayment) return;
+    const btn = document.getElementById('btnSubmitPayDebt');
+    const tgl = document.getElementById('pDebtDate').value;
+    const nom = Number(document.getElementById('pDebtAmount').value) || 0;
+    if (nom <= 0) return showToast('Nominal pembayaran harus lebih dari 0.', 'error');
+
+    APP_STATE.isSubmittingPayment = true;
+    if (btn) btn.disabled = true;
+
+    const payload = {
+      debt_id: debtId,
+      tanggal_transaksi: tgl,
+      nominal: nom,
+      metode: document.getElementById('pDebtMethod').value,
+      keterangan: document.getElementById('pDebtNote').value.trim(),
+      request_key: APP_STATE.activePayRequestKey || buildPayRequestKey('DEBT', debtId, nom, tgl)
+    };
+
+    callServer('recordDebtPayment', [payload], { loadingText: 'Memproses...' }).then(function (res) {
+      APP_STATE.isSubmittingPayment = false;
+      if (btn) btn.disabled = false;
+      if (res && res.success) {
+        closeModal();
+        showToast(res.message, 'success');
+        refreshAfterPaymentChange(pageKey);
+      } else {
+        showToast((res && res.message) || 'Gagal.', 'error');
+      }
+    }).catch(function () {
+      APP_STATE.isSubmittingPayment = false;
+      if (btn) btn.disabled = false;
     });
   }
 
@@ -901,7 +973,8 @@
     const items = data.items || [];
     const summaryHtml = '<div class="cards-grid"><div class="stat-card"><div class="stat-label">Total Piutang</div><div class="stat-value">' + formatRupiah(s.totalPiutang) + '</div></div><div class="stat-card"><div class="stat-label">Diterima</div><div class="stat-value" style="color:#C6A66B;">' + formatRupiah(s.totalDiterima) + '</div></div><div class="stat-card"><div class="stat-label">Sisa Piutang</div><div class="stat-value" style="color:#E2D8D5;">' + formatRupiah(s.totalSisa) + '</div></div><div class="stat-card"><div class="stat-label">Item</div><div class="stat-value">' + items.length + '</div></div></div>';
     const bodyHtml = items.length === 0 ? '<div class="empty-state">Belum ada data Piutang</div>' : '<div class="table-responsive"><table class="data-table"><thead><tr><th>Nama</th><th>Debitur</th><th>JT</th><th>Total</th><th>Sisa</th><th>Status</th><th>Aksi</th></tr></thead><tbody>' + items.map(function (r) {
-      return '<tr><td><strong>' + escapeHtml(r.nama_piutang) + '</strong></td><td>' + escapeHtml(r.debtor_name) + '</td><td>' + escapeHtml(r.tanggal_jatuh_tempo) + '</td><td>' + formatRupiah(r.nominal_piutang) + '</td><td><strong style="color:#C6A66B;">' + formatRupiah(r.sisa_piutang) + '</strong></td><td>' + getStatusBadgeHtml(r.status) + '</td><td style="white-space:nowrap;"><button class="btn btn-outline btn-sm" onclick="openReceivableDetailModal(\'' + r.receivable_id + '\')">Detail</button> ' + (r.sisa_piutang > 0 ? '<button class="btn btn-primary btn-sm" onclick="openReceivePaymentModal(\'' + r.receivable_id + '\')">Terima</button> ' : '') + '<button class="btn btn-outline btn-sm" onclick="openEditReceivableModal(\'' + r.receivable_id + '\')">Edit</button> <button class="btn btn-outline btn-sm" style="color:#F0B5B5;" onclick="confirmDeleteReceivable(\'' + r.receivable_id + '\', \'' + escapeHtml(r.nama_piutang) + '\')">Hapus</button></td></tr>';
+      const isPaidOff = (Number(r.sisa_piutang) || 0) <= 0 || String(r.status || '').toLowerCase() === 'lunas';
+      return '<tr><td><strong>' + escapeHtml(r.nama_piutang) + '</strong></td><td>' + escapeHtml(r.debtor_name) + '</td><td>' + escapeHtml(r.tanggal_jatuh_tempo) + '</td><td>' + formatRupiah(r.nominal_piutang) + '</td><td><strong style="color:#C6A66B;">' + formatRupiah(r.sisa_piutang) + '</strong></td><td>' + getStatusBadgeHtml(isPaidOff ? 'Lunas' : r.status) + '</td><td style="white-space:nowrap;"><button class="btn btn-outline btn-sm" onclick="openReceivableDetailModal(\'' + r.receivable_id + '\')">Detail</button> ' + (isPaidOff ? '' : '<button class="btn btn-primary btn-sm" onclick="openReceivePaymentModal(\'' + r.receivable_id + '\')">Terima</button> ') + '<button class="btn btn-outline btn-sm" onclick="openEditReceivableModal(\'' + r.receivable_id + '\')">Edit</button> <button class="btn btn-outline btn-sm" style="color:#F0B5B5;" onclick="confirmDeleteReceivable(\'' + r.receivable_id + '\', \'' + escapeHtml(r.nama_piutang) + '\')">Hapus</button></td></tr>';
     }).join('') + '</tbody></table></div>';
     container.innerHTML = summaryHtml + '<div class="glass-panel"><div class="panel-header"><div class="panel-title">Daftar Piutang</div><div style="display:flex;gap:8px;"><select class="form-control" style="width:auto;padding:7px 10px;" onchange="changeReceivableFilter(this.value)"><option value="ALL"' + (APP_STATE.receivableFilter === 'ALL' ? ' selected' : '') + '>Semua</option><option value="Belum Dibayar"' + (APP_STATE.receivableFilter === 'Belum Dibayar' ? ' selected' : '') + '>Belum Dibayar</option><option value="Sebagian"' + (APP_STATE.receivableFilter === 'Sebagian' ? ' selected' : '') + '>Sebagian</option><option value="Lunas"' + (APP_STATE.receivableFilter === 'Lunas' ? ' selected' : '') + '>Lunas</option><option value="Terlambat"' + (APP_STATE.receivableFilter === 'Terlambat' ? ' selected' : '') + '>Terlambat</option></select><button class="btn btn-primary btn-sm" onclick="openAddReceivableModal()">+ Tambah</button></div></div>' + bodyHtml + '</div>';
   }
@@ -929,12 +1002,35 @@
   function openReceivePaymentModal(id) {
     const r = APP_STATE.currentReceivables.find(function (x) { return x.receivable_id === id; });
     if (!r) return;
-    openModal('Terima Pembayaran Piutang', '<div class="form-group"><label class="form-label">Tanggal *</label><input id="pRcvDate" type="date" value="' + getTodayInputDate() + '" class="form-control"></div><div class="form-group"><label class="form-label">Nominal *</label><input id="pRcvAmount" type="number" min="1" max="' + r.sisa_piutang + '" value="' + r.sisa_piutang + '" class="form-control"></div><div class="form-group"><label class="form-label">Metode *</label><select id="pRcvMethod" class="form-control"><option value="Transfer">Transfer</option><option value="Tunai">Tunai</option><option value="QRIS">QRIS</option><option value="Lainnya">Lainnya</option></select></div><div class="form-group"><label class="form-label">Keterangan</label><textarea id="pRcvNote" class="form-control" rows="2"></textarea></div>', '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-primary" onclick="submitReceivePayment(\'' + id + '\')">Simpan</button>');
+    const sisa = Number(r.sisa_piutang) || 0;
+    if (sisa <= 0 || String(r.status || '').toLowerCase() === 'lunas') {
+      showToast('Piutang ini sudah lunas.', 'info');
+      return;
+    }
+    const today = getTodayInputDate();
+    APP_STATE.isSubmittingPayment = false;
+    APP_STATE.activePayRequestKey = buildPayRequestKey('RCV', id, sisa, today);
+
+    openModal('Terima Pembayaran Piutang', '<div class="form-group"><label class="form-label">Tanggal *</label><input id="pRcvDate" type="date" value="' + today + '" class="form-control"></div><div class="form-group"><label class="form-label">Nominal *</label><input id="pRcvAmount" type="number" min="1" max="' + sisa + '" value="' + sisa + '" class="form-control"></div><div class="form-group"><label class="form-label">Metode *</label><select id="pRcvMethod" class="form-control"><option value="Transfer">Transfer</option><option value="Tunai">Tunai</option><option value="QRIS">QRIS</option><option value="Lainnya">Lainnya</option></select></div><div class="form-group"><label class="form-label">Keterangan</label><textarea id="pRcvNote" class="form-control" rows="2"></textarea></div>', '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button id="btnSubmitPayRcv" class="btn btn-primary" onclick="submitReceivePayment(\'' + id + '\')">Simpan</button>');
   }
 
   function submitReceivePayment(id) {
-    callServer('recordReceivablePayment', [{ receivable_id: id, tanggal_transaksi: document.getElementById('pRcvDate').value, nominal: Number(document.getElementById('pRcvAmount').value), metode: document.getElementById('pRcvMethod').value, keterangan: document.getElementById('pRcvNote').value.trim() }], { loadingText: 'Menyimpan...' }).then(function (res) {
-      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadReceivablesView(); } else showToast((res && res.message) || 'Gagal.', 'error');
+    if (APP_STATE.isSubmittingPayment) return;
+    const btn = document.getElementById('btnSubmitPayRcv');
+    const tgl = document.getElementById('pRcvDate').value;
+    const nom = Number(document.getElementById('pRcvAmount').value) || 0;
+    if (nom <= 0) return showToast('Nominal pembayaran harus lebih dari 0.', 'error');
+
+    APP_STATE.isSubmittingPayment = true;
+    if (btn) btn.disabled = true;
+
+    callServer('recordReceivablePayment', [{ receivable_id: id, tanggal_transaksi: tgl, nominal: nom, metode: document.getElementById('pRcvMethod').value, keterangan: document.getElementById('pRcvNote').value.trim(), request_key: APP_STATE.activePayRequestKey || buildPayRequestKey('RCV', id, nom, tgl) }], { loadingText: 'Menyimpan...' }).then(function (res) {
+      APP_STATE.isSubmittingPayment = false;
+      if (btn) btn.disabled = false;
+      if (res && res.success) { closeModal(); showToast(res.message, 'success'); refreshAfterPaymentChange(); } else showToast((res && res.message) || 'Gagal.', 'error');
+    }).catch(function () {
+      APP_STATE.isSubmittingPayment = false;
+      if (btn) btn.disabled = false;
     });
   }
 
@@ -1152,6 +1248,8 @@
   }
 
   function openCentralPaymentModal() {
+    APP_STATE.isSubmittingPayment = false;
+    APP_STATE.activePayRequestKey = buildPayRequestKey('CTRL', 'NEW', 0, getTodayInputDate());
     openModal(
       'Catat Pembayaran Terpusat',
       '<div class="form-group"><label class="form-label">Jenis *</label><select id="cpType" class="form-control" onchange="renderCentralPaymentTargets()"><option value="Bayar Hutang" selected>Bayar Hutang</option><option value="Terima Piutang">Terima Piutang</option></select></div>' +
@@ -1161,7 +1259,7 @@
       '<div class="form-group"><label class="form-label">Nominal *</label><input id="cpAmount" type="number" min="1" class="form-control"></div>' +
       '<div class="form-group"><label class="form-label">Metode *</label><select id="cpMethod" class="form-control"><option value="Transfer">Transfer</option><option value="Tunai">Tunai</option><option value="QRIS">QRIS</option><option value="Lainnya">Lainnya</option></select></div>' +
       '<div class="form-group"><label class="form-label">Keterangan</label><textarea id="cpNote" class="form-control" rows="2"></textarea></div>',
-      '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-primary" onclick="submitCentralPayment()">Simpan</button>'
+      '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button id="btnSubmitCentralPay" class="btn btn-primary" onclick="submitCentralPayment()">Simpan</button>'
     );
     renderCentralPaymentTargets();
   }
@@ -1171,7 +1269,11 @@
     const selectEl = document.getElementById('cpTarget');
     document.getElementById('cpTargetLabel').textContent = type === 'Bayar Hutang' ? 'Pilih Hutang *' : 'Pilih Piutang *';
     const list = type === 'Bayar Hutang' ? (APP_STATE.paymentOptions.debts || []) : (APP_STATE.paymentOptions.receivables || []);
-    selectEl.innerHTML = list.length === 0 ? '<option value="">Tidak ada data aktif</option>' : list.map(function (x) {
+    const activeList = list.filter(function (x) {
+      const sisa = type === 'Bayar Hutang' ? Number(x.sisa_kewajiban) : Number(x.sisa_piutang);
+      return sisa > 0;
+    });
+    selectEl.innerHTML = activeList.length === 0 ? '<option value="">Tidak ada data aktif</option>' : activeList.map(function (x) {
       return type === 'Bayar Hutang'
         ? '<option value="' + escapeHtml(x.debt_id) + '" data-sisa="' + x.sisa_kewajiban + '" data-default="' + Math.min(x.nominal_cicilan, x.sisa_kewajiban) + '">' + escapeHtml(x.nama_utang) + '</option>'
         : '<option value="' + escapeHtml(x.receivable_id) + '" data-sisa="' + x.sisa_piutang + '" data-default="' + x.sisa_piutang + '">' + escapeHtml(x.nama_piutang) + '</option>';
@@ -1188,15 +1290,38 @@
   }
 
   function submitCentralPayment() {
+    if (APP_STATE.isSubmittingPayment) return;
+    const btn = document.getElementById('btnSubmitCentralPay');
     const type = document.getElementById('cpType').value;
     const targetId = document.getElementById('cpTarget').value;
+    const tgl = document.getElementById('cpDate').value;
+    const nom = Number(document.getElementById('cpAmount').value) || 0;
+
+    if (!targetId) return showToast('Pilih target pembayaran terlebih dahulu.', 'error');
+    if (nom <= 0) return showToast('Nominal pembayaran harus lebih dari 0.', 'error');
+
+    APP_STATE.isSubmittingPayment = true;
+    if (btn) btn.disabled = true;
+
+    const reqKey = APP_STATE.activePayRequestKey || buildPayRequestKey('CTRL', targetId, nom, tgl);
     const fn = type === 'Bayar Hutang' ? 'recordDebtPayment' : 'recordReceivablePayment';
     const payload = type === 'Bayar Hutang'
-      ? { debt_id: targetId, tanggal_transaksi: document.getElementById('cpDate').value, nominal: Number(document.getElementById('cpAmount').value), metode: document.getElementById('cpMethod').value, keterangan: document.getElementById('cpNote').value.trim() }
-      : { receivable_id: targetId, tanggal_transaksi: document.getElementById('cpDate').value, nominal: Number(document.getElementById('cpAmount').value), metode: document.getElementById('cpMethod').value, keterangan: document.getElementById('cpNote').value.trim() };
+      ? { debt_id: targetId, tanggal_transaksi: tgl, nominal: nom, metode: document.getElementById('cpMethod').value, keterangan: document.getElementById('cpNote').value.trim(), request_key: reqKey }
+      : { receivable_id: targetId, tanggal_transaksi: tgl, nominal: nom, metode: document.getElementById('cpMethod').value, keterangan: document.getElementById('cpNote').value.trim(), request_key: reqKey };
+
     callServer(fn, [payload], { loadingText: 'Memproses...' }).then(function (res) {
-      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadPaymentsView(); }
-      else showToast((res && res.message) || 'Gagal.', 'error');
+      APP_STATE.isSubmittingPayment = false;
+      if (btn) btn.disabled = false;
+      if (res && res.success) {
+        closeModal();
+        showToast(res.message, 'success');
+        refreshAfterPaymentChange();
+      } else {
+        showToast((res && res.message) || 'Gagal.', 'error');
+      }
+    }).catch(function () {
+      APP_STATE.isSubmittingPayment = false;
+      if (btn) btn.disabled = false;
     });
   }
 
@@ -1226,7 +1351,7 @@
       keterangan: document.getElementById('ePayNote').value.trim()
     };
     callServer('updatePayment', [payload], { loadingText: 'Memperbarui pembayaran...' }).then(function (res) {
-      if (res && res.success) { closeModal(); showToast(res.message || 'Pembayaran diperbarui.', 'success'); loadPaymentsView(); }
+      if (res && res.success) { closeModal(); showToast(res.message || 'Pembayaran diperbarui.', 'success'); refreshAfterPaymentChange(); }
       else showToast((res && res.message) || 'Gagal memperbarui pembayaran.', 'error');
     });
   }
@@ -1241,7 +1366,7 @@
 
   function submitDeletePayment(paymentId) {
     callServer('deletePayment', [paymentId], { loadingText: 'Menghapus pembayaran...' }).then(function (res) {
-      if (res && res.success) { closeModal(); showToast(res.message || 'Pembayaran dihapus.', 'success'); loadPaymentsView(); }
+      if (res && res.success) { closeModal(); showToast(res.message || 'Pembayaran dihapus.', 'success'); refreshAfterPaymentChange(); }
       else showToast((res && res.message) || 'Gagal menghapus pembayaran.', 'error');
     });
   }
