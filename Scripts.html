@@ -1,0 +1,1120 @@
+<script>
+  /**
+   * ============================================================================
+   * FINANCIAL NOTE - Scripts.html (PREMIUM DARK LIQUID GLASS)
+   * SPA Lengkap: Dashboard, Hutang, Uang Masuk, Piutang, Kontak, Pembayaran, & Laporan.
+   * ============================================================================
+   */
+
+  const APP_STATE = {
+    activePage: 'dashboard',
+    hideAmounts: false,
+    config: null,
+    enums: null,
+    creditorOptions: [],
+    debtorOptions: [],
+    currentDebts: {},
+    currentReceivables: [],
+    currentIncomes: [],
+    currentContacts: [],
+    currentDashboard: null,
+    receivableFilter: 'ALL',
+    paymentFilter: 'ALL',
+    incomeFilter: 'ALL',
+    contactFilter: 'ALL',
+    reportMonth: String(new Date().getMonth() + 1),
+    reportYear: String(new Date().getFullYear()),
+    paymentOptions: { debts: [], receivables: [] }
+  };
+
+  const DASHBOARD_CHARTS = {
+    debtCategory: null,
+    cashflow: null
+  };
+
+  const PAGE_TO_DEBT_CATEGORY = {
+    'hutang-pokok': 'Hutang Pokok',
+    'kartu-kredit': 'Kartu Kredit',
+    'pinjaman-online': 'Pinjaman Online',
+    'hutang-lainnya': 'Hutang Lainnya'
+  };
+
+  const MONTH_NAMES = [
+    '', 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+  ];
+
+  const PAGE_META = {
+    'dashboard': { title: 'FINANCIAL NOTE', bnav: 'dashboard' },
+    'hutang-pokok': { title: 'Hutang Pokok', bnav: 'hutang' },
+    'kartu-kredit': { title: 'Kartu Kredit', bnav: 'hutang' },
+    'pinjaman-online': { title: 'Pinjaman Online', bnav: 'hutang' },
+    'hutang-lainnya': { title: 'Hutang Lainnya', bnav: 'hutang' },
+    'uang-masuk': { title: 'Uang Masuk', bnav: 'dashboard' },
+    'piutang': { title: 'Piutang', bnav: 'dashboard' },
+    'kontak': { title: 'Kontak', bnav: 'akun' },
+    'pembayaran': { title: 'Kalender & Bayar', bnav: 'kalender' },
+    'laporan': { title: 'Laporan', bnav: 'dashboard' }
+  };
+
+  document.addEventListener('DOMContentLoaded', function () {
+    initAppUI();
+  });
+
+  function initAppUI() {
+    updateTopbarDate();
+    bindNavigationEvents();
+    loadBootstrapConfig();
+    loadDashboardView();
+  }
+
+  function updateTopbarDate() {
+    const el = document.getElementById('topbarDate');
+    if (el) el.textContent = formatDateIndo(new Date());
+  }
+
+  function updateOnlineBadge(isOnline) {
+    const pill = document.getElementById('onlineStatusBadge');
+    const txt = document.getElementById('onlineStatusText');
+    if (!pill || !txt) return;
+    pill.className = 'online-pill ' + (isOnline ? 'online' : 'offline');
+    txt.textContent = isOnline ? 'Online' : 'Offline';
+  }
+
+  function bindNavigationEvents() {
+    document.querySelectorAll('.nav-item[data-page]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        navigateTo(btn.getAttribute('data-page'));
+        closeMobileSidebar();
+      });
+    });
+    const overlay = document.getElementById('sidebarOverlay');
+    if (overlay) overlay.addEventListener('click', closeMobileSidebar);
+  }
+
+  function syncBottomNav(pageKey) {
+    document.querySelectorAll('.bnav-item').forEach(function (el) { el.classList.remove('active'); });
+    const meta = PAGE_META[pageKey];
+    if (meta && meta.bnav) {
+      const el = document.querySelector('.bnav-item[data-bnav="' + meta.bnav + '"]');
+      if (el) el.classList.add('active');
+    }
+  }
+
+  function navigateTo(pageKey) {
+    if (!PAGE_META[pageKey]) pageKey = 'dashboard';
+    APP_STATE.activePage = pageKey;
+
+    document.querySelectorAll('.nav-item[data-page]').forEach(function (btn) {
+      btn.classList.toggle('active', btn.getAttribute('data-page') === pageKey);
+    });
+    document.querySelectorAll('.page-section').forEach(function (sec) {
+      sec.classList.toggle('active', sec.id === 'page-' + pageKey);
+    });
+
+    syncBottomNav(pageKey);
+
+    const meta = PAGE_META[pageKey];
+    const titleEl = document.getElementById('pageTitle');
+    if (titleEl) titleEl.textContent = meta.title;
+
+    if (pageKey === 'dashboard') loadDashboardView();
+    else if (PAGE_TO_DEBT_CATEGORY[pageKey]) loadDebtCategoryView(pageKey);
+    else if (pageKey === 'pembayaran') loadPaymentsView();
+    else if (pageKey === 'piutang') loadReceivablesView();
+    else if (pageKey === 'uang-masuk') loadIncomesView();
+    else if (pageKey === 'kontak') loadContactsView();
+    else if (pageKey === 'laporan') loadReportView();
+
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function toggleMobileSidebar() {
+    document.getElementById('sidebar').classList.toggle('open');
+    document.getElementById('sidebarOverlay').classList.toggle('show');
+  }
+
+  function closeMobileSidebar() {
+    document.getElementById('sidebar').classList.remove('open');
+    document.getElementById('sidebarOverlay').classList.remove('show');
+  }
+
+  function toggleHideAmounts() {
+    APP_STATE.hideAmounts = !APP_STATE.hideAmounts;
+    if (APP_STATE.activePage === 'dashboard' && APP_STATE.currentDashboard) {
+      renderDashboardView(document.getElementById('dashboard-view-container'), APP_STATE.currentDashboard);
+    } else {
+      navigateTo(APP_STATE.activePage);
+    }
+  }
+
+  function getGreetingLabel() {
+    const h = new Date().getHours();
+    if (h < 11) return 'Selamat Pagi';
+    if (h < 15) return 'Selamat Siang';
+    if (h < 19) return 'Selamat Sore';
+    return 'Selamat Malam';
+  }
+
+  function openNotificationsModal() {
+    const upcoming = (APP_STATE.currentDashboard && APP_STATE.currentDashboard.upcoming) || [];
+    if (!upcoming.length) {
+      openModal(
+        'Notifikasi & Jadwal',
+        '<div class="empty-state">Tidak ada jadwal jatuh tempo dalam waktu dekat.</div>',
+        '<button class="btn btn-outline" onclick="closeModal()">Tutup</button>'
+      );
+      return;
+    }
+    const listHtml = upcoming.map(function (u) {
+      return '<div class="activity-row">' +
+        '<div class="activity-left">' +
+          '<div class="activity-badge ' + (u.is_overdue ? 'out' : 'in') + '">' + (u.is_overdue ? '!' : '◔') + '</div>' +
+          '<div>' +
+            '<div class="activity-title">' + escapeHtml(u.nama) + '</div>' +
+            '<div class="activity-meta">' + escapeHtml(u.tanggal_jatuh_tempo) + (u.is_overdue ? ' • Terlambat' : '') + ' • ' + escapeHtml(u.keterangan || '') + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="activity-amount out">' + formatRupiah(u.nominal) + '</div>' +
+      '</div>';
+    }).join('');
+    openModal(
+      'Notifikasi & Jadwal',
+      '<div class="activity-list">' + listHtml + '</div>',
+      '<button class="btn btn-outline" onclick="closeModal()">Tutup</button><button class="btn btn-primary" onclick="closeModal();navigateTo(\'pembayaran\');">Buka Kalender</button>'
+    );
+  }
+
+  function openQuickAddMenu() {
+    const html =
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">' +
+        '<button class="btn btn-outline" style="padding:16px 12px;flex-direction:column;gap:8px;" onclick="closeModal();navigateTo(\'hutang-pokok\');setTimeout(function(){openAddDebtModal(\'hutang-pokok\');},350);">' +
+          '<span style="color:#C6A66B;display:grid;place-items:center;"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg></span>' +
+          '<span>Tambah Hutang</span>' +
+        '</button>' +
+        '<button class="btn btn-outline" style="padding:16px 12px;flex-direction:column;gap:8px;" onclick="closeModal();navigateTo(\'uang-masuk\');setTimeout(openAddIncomeModal,350);">' +
+          '<span style="color:#E2D8D5;display:grid;place-items:center;"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span>' +
+          '<span>Uang Masuk</span>' +
+        '</button>' +
+        '<button class="btn btn-outline" style="padding:16px 12px;flex-direction:column;gap:8px;" onclick="closeModal();navigateTo(\'piutang\');setTimeout(openAddReceivableModal,350);">' +
+          '<span style="color:#C6A66B;display:grid;place-items:center;"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg></span>' +
+          '<span>Tambah Piutang</span>' +
+        '</button>' +
+        '<button class="btn btn-primary" style="padding:16px 12px;flex-direction:column;gap:8px;" onclick="closeModal();navigateTo(\'pembayaran\');setTimeout(openCentralPaymentModal,350);">' +
+          '<span style="display:grid;place-items:center;"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/></svg></span>' +
+          '<span>Catat Bayar</span>' +
+        '</button>' +
+      '</div>';
+    openModal('Tambah Transaksi Cepat', html, '<button class="btn btn-outline" onclick="closeModal()">Tutup</button>');
+  }
+
+  /* ================= HELPER FORMAT ================= */
+  function formatRupiah(amount) {
+    if (APP_STATE.hideAmounts) return '••••••••';
+    const num = Number(amount) || 0;
+    const formatted = Math.round(Math.abs(num)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    return (num < 0 ? '-Rp' : 'Rp') + formatted;
+  }
+
+  function formatDateIndo(dateObj) {
+    if (!dateObj) return '';
+    const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
+    if (isNaN(d.getTime())) return String(dateObj);
+    return String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + d.getFullYear();
+  }
+
+  function indoDateToInput(dateStr) {
+    const m = String(dateStr || '').trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    return m ? m[3] + '-' + m[2] + '-' + m[1] : getTodayInputDate();
+  }
+
+  function getTodayInputDate() {
+    const d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+
+  function addPeriodsToDate(dateStr, freq, periods) {
+    if (!dateStr || periods < 1) return dateStr || '';
+    const d = new Date(dateStr + 'T00:00:00');
+    if (isNaN(d.getTime())) return dateStr;
+    const step = periods - 1;
+    if (freq === 'Harian') d.setDate(d.getDate() + step);
+    else if (freq === 'Mingguan') d.setDate(d.getDate() + step * 7);
+    else if (freq === 'Tahunan') d.setFullYear(d.getFullYear() + step);
+    else d.setMonth(d.getMonth() + step);
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+
+  function calcPeriodsBetween(startStr, endStr, freq) {
+    const start = new Date(startStr + 'T00:00:00');
+    const end = new Date(endStr + 'T00:00:00');
+    if (isNaN(start.getTime()) || isNaN(end.getTime()) || end < start) return 1;
+    if (freq === 'Harian') {
+      return Math.floor((end - start) / 86400000) + 1;
+    } else if (freq === 'Mingguan') {
+      return Math.floor((end - start) / (86400000 * 7)) + 1;
+    } else if (freq === 'Tahunan') {
+      let years = end.getFullYear() - start.getFullYear();
+      if (end.getMonth() < start.getMonth() || (end.getMonth() === start.getMonth() && end.getDate() < start.getDate())) years--;
+      return Math.max(1, years + 1);
+    } else {
+      let months = (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth());
+      if (end.getDate() < start.getDate()) months--;
+      return Math.max(1, months + 1);
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function getStatusBadgeHtml(status) {
+    const styleMap = {
+      'Aktif': 'background:rgba(198,166,107,0.18);color:#C6A66B;border-color:rgba(198,166,107,0.38);',
+      'Sebagian': 'background:rgba(108,89,98,0.35);color:#E2D8D5;border-color:rgba(226,216,213,0.28);',
+      'Lunas': 'background:rgba(226,216,213,0.18);color:#F8F6F3;border-color:rgba(248,246,243,0.32);',
+      'Terlambat': 'background:rgba(180,76,76,0.22);color:#F0B5B5;border-color:rgba(220,110,110,0.4);',
+      'Belum Dibayar': 'background:rgba(57,53,54,0.65);color:#CFC5C2;border-color:rgba(226,216,213,0.2);',
+      'Bayar Hutang': 'background:rgba(108,89,98,0.35);color:#E2D8D5;border-color:rgba(226,216,213,0.28);',
+      'Terima Piutang': 'background:rgba(198,166,107,0.2);color:#C6A66B;border-color:rgba(198,166,107,0.38);',
+      'Tercatat': 'background:rgba(198,166,107,0.18);color:#C6A66B;border-color:rgba(198,166,107,0.35);',
+      'Kreditur': 'background:rgba(108,89,98,0.35);color:#E2D8D5;border-color:rgba(226,216,213,0.28);',
+      'Debitur': 'background:rgba(198,166,107,0.18);color:#C6A66B;border-color:rgba(198,166,107,0.38);',
+      'Keduanya': 'background:rgba(226,216,213,0.18);color:#F8F6F3;border-color:rgba(248,246,243,0.32);'
+    };
+    return '<span class="badge" style="' + (styleMap[status] || '') + '">' + escapeHtml(status) + '</span>';
+  }
+
+  /* ================= TOAST, LOADING, & MODAL ================= */
+  function showToast(message, type) {
+    const container = document.getElementById('toastContainer');
+    const toast = document.createElement('div');
+    toast.className = 'toast ' + (type || 'info');
+    if (type === 'error') {
+      toast.style.borderColor = 'rgba(220,110,110,0.6)';
+      toast.style.color = '#F8D7D7';
+    }
+    toast.textContent = message;
+    container.appendChild(toast);
+    setTimeout(function () {
+      toast.style.opacity = '0';
+      toast.style.transition = 'opacity 0.25s ease';
+      setTimeout(function () { if (toast.parentNode) toast.parentNode.removeChild(toast); }, 260);
+    }, 3400);
+  }
+
+  function showLoading(text) {
+    document.getElementById('loadingText').textContent = text || 'Memproses data...';
+    document.getElementById('loadingOverlay').classList.add('show');
+  }
+
+  function hideLoading() {
+    document.getElementById('loadingOverlay').classList.remove('show');
+  }
+
+  function openModal(title, bodyHtml, footerHtml) {
+    document.getElementById('appModalTitle').textContent = title || '';
+    document.getElementById('appModalBody').innerHTML = bodyHtml || '';
+    document.getElementById('appModalFooter').innerHTML = footerHtml || '';
+    document.getElementById('appModal').classList.add('show');
+  }
+
+  function closeModal() {
+    document.getElementById('appModal').classList.remove('show');
+  }
+
+  /* ================= KOMUNIKASI BACKEND ================= */
+  function callServer(functionName, argsArray, options) {
+    const opts = options || {};
+    if (opts.loading !== false) showLoading(opts.loadingText || 'Memuat data...');
+    return new Promise(function (resolve, reject) {
+      google.script.run
+        .withSuccessHandler(function (res) { if (opts.loading !== false) hideLoading(); resolve(res); })
+        .withFailureHandler(function (err) {
+          if (opts.loading !== false) hideLoading();
+          showToast((err && err.message) || 'Terjadi kesalahan koneksi ke server.', 'error');
+          reject(err);
+        })
+        [functionName].apply(null, argsArray || []);
+    });
+  }
+
+  function loadBootstrapConfig() {
+    updateOnlineBadge(navigator.onLine);
+    window.addEventListener('online', function () { updateOnlineBadge(true); });
+    window.addEventListener('offline', function () { updateOnlineBadge(false); });
+
+    callServer('getBootstrapConfig', [], { loading: false }).then(function (res) {
+      if (res && res.success) {
+        APP_STATE.config = res.data;
+        APP_STATE.enums = res.data.enums;
+        if (res.data.todayIndo) document.getElementById('topbarDate').textContent = res.data.todayIndo;
+        document.getElementById('dbStatusText').textContent = res.data.sheetsReady ? 'Database Terhubung' : 'Perlu Inisialisasi';
+        updateOnlineBadge(true);
+      } else {
+        updateOnlineBadge(false);
+      }
+    }).catch(function () {
+      updateOnlineBadge(false);
+    });
+  }
+
+  function testCheckDatabaseStatus() {
+    callServer('getSystemStatus', [], { loadingText: 'Memeriksa 8 sheet database...' }).then(function (res) {
+      if (!res || !res.success) return;
+      const rowsHtml = res.data.sheets.map(function (s) {
+        const badge = s.exists ? getStatusBadgeHtml('Lunas') : getStatusBadgeHtml('Terlambat');
+        return '<tr><td><strong>' + escapeHtml(s.sheet) + '</strong></td><td>' + badge + '</td><td>' + s.columns + ' kolom</td><td>' + s.rows + ' baris</td></tr>';
+      }).join('');
+      openModal(
+        'Status Database FINANCIAL NOTE',
+        '<div class="table-responsive"><table class="data-table" style="min-width:100%;"><thead><tr><th>Sheet</th><th>Status</th><th>Kolom</th><th>Data</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>',
+        '<button class="btn btn-outline" onclick="closeModal()">Tutup</button>'
+      );
+    });
+  }
+
+  /* ================= DASHBOARD PREMIUM DARK LIQUID GLASS ================= */
+  function loadDashboardView() {
+    const container = document.getElementById('dashboard-view-container');
+    if (!container) return;
+    callServer('getDashboardData', [], { loadingText: 'Memuat ringkasan dashboard...' }).then(function (res) {
+      if (!res || !res.success) return showToast((res && res.message) || 'Gagal memuat dashboard.', 'error');
+      APP_STATE.currentDashboard = res.data;
+      renderDashboardView(container, res.data);
+    });
+  }
+
+  function renderDashboardView(container, data) {
+    const k = data.kpi || {};
+    const cats = data.debtByCategory || [];
+    const cashflow = data.monthlyCashflow || [];
+    const upcoming = data.upcoming || [];
+    const recents = data.recentPayments || [];
+
+    const totalSisaHutang = Number(k.totalSisaHutang) || 0;
+    const totalSisaPiutang = Number(k.totalSisaPiutang) || 0;
+    const pemasukanBulanIni = Number(k.pemasukanBulanIni) || 0;
+    const totalTagihanTerdekat = upcoming.filter(function (u) { return u.jenis === 'Hutang'; })
+      .reduce(function (s, u) { return s + (Number(u.nominal) || 0); }, 0);
+    const countOverdue = upcoming.filter(function (u) { return u.is_overdue; }).length;
+
+    const notifDot = document.getElementById('notifDot');
+    if (notifDot) notifDot.style.display = countOverdue > 0 ? 'block' : 'none';
+
+    const eyeIcon = APP_STATE.hideAmounts
+      ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a21.77 21.77 0 0 1 5.06-5.94"/><line x1="1" y1="1" x2="23" y2="23"/></svg>'
+      : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+
+    const profileHtml =
+      '<div class="profile-strip">' +
+        '<div class="profile-left">' +
+          '<div class="profile-avatar">NS</div>' +
+          '<div><div class="profile-greet">' + getGreetingLabel() + '</div><div class="profile-name">Nana Septiana</div></div>' +
+        '</div>' +
+      '</div>';
+
+    const luxuryCardHtml =
+      '<div class="luxury-card">' +
+        '<div class="luxury-card-top">' +
+          '<div class="luxury-brand-row"><span class="luxury-bars"><span></span><span></span><span></span></span><span>FINANCIAL NOTE</span></div>' +
+          '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#C6A66B" stroke-width="2"><path d="M6 8.5a6.5 6.5 0 0 1 12 0"/><path d="M8.5 11a3.5 3.5 0 0 1 7 0"/><path d="M4 6a10 10 0 0 1 16 0"/></svg>' +
+        '</div>' +
+        '<div class="luxury-label-row"><span>Total Sisa Hutang</span><button type="button" class="eye-btn" onclick="toggleHideAmounts()" aria-label="Tampil/sembunyikan nominal">' + eyeIcon + '</button></div>' +
+        '<div class="luxury-main-amount">' + formatRupiah(totalSisaHutang) + '</div>' +
+        '<div class="luxury-bottom-row">' +
+          '<button type="button" class="receivable-pill" onclick="navigateTo(\'piutang\')"><span>Sisa Piutang</span><strong>' + formatRupiah(totalSisaPiutang) + '</strong><span>›</span></button>' +
+        '</div>' +
+      '</div>';
+
+    const statsHtml =
+      '<div class="stats-row-2">' +
+        '<div class="glass-stat mauve" onclick="navigateTo(\'uang-masuk\')">' +
+          '<div class="glass-stat-head"><div class="glass-stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 12V7a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-1"/><circle cx="16" cy="12" r="1.5"/></svg></div><span class="glass-stat-badge">↗</span></div>' +
+          '<div class="glass-stat-label">Uang Masuk Bulan Ini</div>' +
+          '<div class="glass-stat-val">' + formatRupiah(pemasukanBulanIni) + '</div>' +
+        '</div>' +
+        '<div class="glass-stat silk" onclick="navigateTo(\'pembayaran\')">' +
+          '<div class="glass-stat-head"><div class="glass-stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></div><span class="glass-stat-badge">◔</span></div>' +
+          '<div class="glass-stat-label">Cicilan Jatuh Tempo</div>' +
+          '<div class="glass-stat-val">' + formatRupiah(totalTagihanTerdekat) + '</div>' +
+        '</div>' +
+      '</div>';
+
+    const qaHtml =
+      '<div class="quick-actions">' +
+        '<button type="button" class="qa-circle-btn" onclick="openQuickAddMenu()"><span class="qa-circle-ring"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg></span><span>Tambah</span></button>' +
+        '<button type="button" class="qa-circle-btn" onclick="navigateTo(\'pembayaran\')"><span class="qa-circle-ring"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg></span><span>Bayar</span></button>' +
+        '<button type="button" class="qa-circle-btn" onclick="navigateTo(\'piutang\')"><span class="qa-circle-ring"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg></span><span>Piutang</span></button>' +
+        '<button type="button" class="qa-circle-btn" onclick="navigateTo(\'laporan\')"><span class="qa-circle-ring"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></span><span>Laporan</span></button>' +
+      '</div>';
+
+    const order = [
+      { key: 'Hutang Pokok', page: 'hutang-pokok', bar: 'gold' },
+      { key: 'Kartu Kredit', page: 'kartu-kredit', bar: 'mauve' },
+      { key: 'Pinjaman Online', page: 'pinjaman-online', bar: 'silk' },
+      { key: 'Hutang Lainnya', page: 'hutang-lainnya', bar: 'gold' }
+    ];
+    const sumAllCat = cats.reduce(function (s, c) { return s + (Number(c.sisa) || 0); }, 0);
+    const debtRowsHtml = order.map(function (cfg) {
+      const found = cats.find(function (c) { return c.kategori === cfg.key; });
+      const sisa = found ? (Number(found.sisa) || 0) : 0;
+      const pct = sumAllCat > 0 ? Math.round((sisa / sumAllCat) * 100) : 0;
+      return '<button type="button" class="debt-row-item" onclick="navigateTo(\'' + cfg.page + '\')">' +
+        '<div class="debt-row-top"><span class="debt-row-name">' + escapeHtml(cfg.key) + '</span><span class="debt-row-right"><span class="debt-row-amount">' + formatRupiah(sisa) + '</span><span class="debt-row-pct">' + pct + '%</span></span></div>' +
+        '<div class="progress-track"><div class="progress-fill ' + cfg.bar + '" style="width:' + Math.max(pct, sisa > 0 ? 6 : 0) + '%;"></div></div>' +
+      '</button>';
+    }).join('');
+
+    const debtPanelHtml =
+      '<div class="glass-panel">' +
+        '<div class="panel-header"><div class="panel-title">Ringkasan Hutang</div><button type="button" class="panel-link" onclick="navigateTo(\'hutang-pokok\')">Lihat Detail ›</button></div>' +
+        '<div class="debt-row-list">' + debtRowsHtml + '</div>' +
+      '</div>';
+
+    const upcomingHtml = upcoming.length === 0
+      ? '<div class="empty-state">Tidak ada jadwal jatuh tempo dalam waktu dekat.</div>'
+      : '<div class="activity-list">' + upcoming.map(function (u) {
+          const isIn = u.jenis === 'Piutang';
+          return '<div class="activity-row">' +
+            '<div class="activity-left">' +
+              '<div class="activity-badge ' + (isIn ? 'in' : 'out') + '">' + (isIn ? '↗' : (u.is_overdue ? '!' : '↙')) + '</div>' +
+              '<div>' +
+                '<div class="activity-title">' + escapeHtml(u.nama) + '</div>' +
+                '<div class="activity-meta">' + escapeHtml(u.tanggal_jatuh_tempo) + (u.is_overdue ? ' • Terlambat' : '') + ' • ' + escapeHtml(u.keterangan || '') + '</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="activity-amount ' + (isIn ? 'in' : 'out') + '" style="' + (u.is_overdue ? 'color:#F0B5B5;' : '') + '">' + formatRupiah(u.nominal) + '</div>' +
+          '</div>';
+        }).join('') + '</div>';
+
+    const recentHtml = recents.length === 0
+      ? '<div class="empty-state">Belum ada transaksi pembayaran terbaru.</div>'
+      : '<div class="activity-list">' + recents.map(function (r) {
+          const isIn = r.jenis === 'Terima Piutang';
+          return '<div class="activity-row">' +
+            '<div class="activity-left">' +
+              '<div class="activity-badge ' + (isIn ? 'in' : 'out') + '">' + (isIn ? '✓' : '−') + '</div>' +
+              '<div>' +
+                '<div class="activity-title">' + escapeHtml(r.nama) + '</div>' +
+                '<div class="activity-meta">' + escapeHtml(r.jenis) + ' • ' + escapeHtml(r.tanggal) + ' • ' + escapeHtml(r.metode) + '</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="activity-amount ' + (isIn ? 'in' : 'out') + '">' + (isIn ? '+' : '-') + formatRupiah(r.nominal) + '</div>' +
+          '</div>';
+        }).join('') + '</div>';
+
+    const chartsHtml =
+      '<div class="cards-grid-2">' +
+        '<div class="glass-panel"><div class="panel-header"><div class="panel-title">Komposisi Hutang</div></div><div style="position:relative;height:220px;"><canvas id="chartDebtCategory"></canvas></div></div>' +
+        '<div class="glass-panel"><div class="panel-header"><div class="panel-title">Arus Kas 6 Bulan</div></div><div style="position:relative;height:220px;"><canvas id="chartMonthlyCashflow"></canvas></div></div>' +
+      '</div>';
+
+    container.innerHTML =
+      profileHtml +
+      luxuryCardHtml +
+      statsHtml +
+      qaHtml +
+      debtPanelHtml +
+      '<div class="glass-panel"><div class="panel-header"><div class="panel-title">Aktivitas Terbaru</div><button type="button" class="panel-link" onclick="navigateTo(\'pembayaran\')">Lihat Semua ›</button></div>' + recentHtml + '</div>' +
+      '<div class="glass-panel"><div class="panel-header"><div class="panel-title">Jadwal &amp; Jatuh Tempo</div><button type="button" class="panel-link" onclick="navigateTo(\'pembayaran\')">Kelola ›</button></div>' + upcomingHtml + '</div>' +
+      chartsHtml;
+
+    renderDashboardCharts(cats, cashflow);
+  }
+
+  function renderDashboardCharts(cats, cashflow) {
+    if (typeof Chart === 'undefined') return;
+
+    const debtCanvas = document.getElementById('chartDebtCategory');
+    if (debtCanvas) {
+      if (DASHBOARD_CHARTS.debtCategory) DASHBOARD_CHARTS.debtCategory.destroy();
+      const totalDebt = cats.reduce(function (sum, c) { return sum + (Number(c.sisa) || 0); }, 0);
+      const hasData = totalDebt > 0;
+
+      DASHBOARD_CHARTS.debtCategory = new Chart(debtCanvas.getContext('2d'), {
+        type: 'doughnut',
+        data: {
+          labels: hasData ? cats.map(function (c) { return c.kategori; }) : ['Belum ada hutang aktif'],
+          datasets: [{
+            data: hasData ? cats.map(function (c) { return c.sisa; }) : [1],
+            backgroundColor: hasData
+              ? ['#C6A66B', '#6C5962', '#E2D8D5', '#8E7548']
+              : ['#393536'],
+            borderWidth: 2,
+            borderColor: '#252525'
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: '68%',
+          plugins: {
+            legend: { position: 'bottom', labels: { color: '#E2D8D5', boxWidth: 10, usePointStyle: true, font: { size: 11.5 } } },
+            tooltip: {
+              callbacks: {
+                label: function (ctx) { return hasData ? (ctx.label + ': ' + formatRupiah(ctx.parsed)) : 'Rp0'; }
+              }
+            }
+          }
+        }
+      });
+    }
+
+    const cfCanvas = document.getElementById('chartMonthlyCashflow');
+    if (cfCanvas) {
+      if (DASHBOARD_CHARTS.cashflow) DASHBOARD_CHARTS.cashflow.destroy();
+      DASHBOARD_CHARTS.cashflow = new Chart(cfCanvas.getContext('2d'), {
+        type: 'bar',
+        data: {
+          labels: cashflow.map(function (m) { return m.label; }),
+          datasets: [
+            { label: 'Uang Masuk', data: cashflow.map(function (m) { return m.uangMasuk; }), backgroundColor: '#C6A66B', borderRadius: 6 },
+            { label: 'Bayar Hutang', data: cashflow.map(function (m) { return m.bayarHutang; }), backgroundColor: '#6C5962', borderRadius: 6 }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { position: 'top', align: 'end', labels: { color: '#E2D8D5', boxWidth: 10, usePointStyle: true, font: { size: 11.5 } } },
+            tooltip: { callbacks: { label: function (ctx) { return ctx.dataset.label + ': ' + formatRupiah(ctx.parsed.y); } } }
+          },
+          scales: {
+            y: {
+              beginAtZero: true,
+              grid: { color: 'rgba(226,216,213,0.08)' },
+              ticks: {
+                color: '#CFC5C2',
+                font: { size: 11 },
+                callback: function (val) {
+                  if (APP_STATE.hideAmounts) return '••';
+                  if (val >= 1000000) return 'Rp' + (val / 1000000).toFixed(1).replace(/\.0$/, '') + 'jt';
+                  if (val >= 1000) return 'Rp' + Math.round(val / 1000) + 'rb';
+                  return 'Rp' + val;
+                }
+              }
+            },
+            x: { ticks: { color: '#CFC5C2', font: { size: 11.5 } }, grid: { display: false } }
+          }
+        }
+      });
+    }
+  }
+
+  /* ================= LAPORAN KEUANGAN ================= */
+  function loadReportView() {
+    const container = document.getElementById('report-view-container');
+    if (!container) return;
+    callServer('getFinancialReport', [APP_STATE.reportMonth, APP_STATE.reportYear], { loadingText: 'Menyusun laporan keuangan...' }).then(function (res) {
+      if (!res || !res.success) return showToast((res && res.message) || 'Gagal memuat laporan.', 'error');
+      renderReportView(container, res.data);
+    });
+  }
+
+  function changeReportPeriod() {
+    APP_STATE.reportMonth = document.getElementById('repMonth').value;
+    APP_STATE.reportYear = document.getElementById('repYear').value;
+    loadReportView();
+  }
+
+  function renderReportView(container, data) {
+    const s = data.summary || {};
+    const curYear = new Date().getFullYear();
+    const yearOpts = [curYear - 1, curYear, curYear + 1].map(function (y) {
+      return '<option value="' + y + '"' + (String(y) === String(APP_STATE.reportYear) ? ' selected' : '') + '>' + y + '</option>';
+    }).join('');
+    const monthOpts = '<option value="ALL"' + (APP_STATE.reportMonth === 'ALL' ? ' selected' : '') + '>Semua Bulan (Tahunan)</option>' +
+      MONTH_NAMES.slice(1).map(function (name, idx) {
+        const m = String(idx + 1);
+        return '<option value="' + m + '"' + (String(APP_STATE.reportMonth) === m ? ' selected' : '') + '>' + name + '</option>';
+      }).join('');
+
+    const srcRows = (data.incomeBySource || []).length === 0
+      ? '<tr><td colspan="2" style="color:#9C918E;">Tidak ada pemasukan pada periode ini.</td></tr>'
+      : (data.incomeBySource || []).map(function (x) { return '<tr><td>' + escapeHtml(x.sumber) + '</td><td style="text-align:right;"><strong>' + formatRupiah(x.total) + '</strong></td></tr>'; }).join('');
+
+    const payKatRows = (data.debtPayByCategory || []).length === 0
+      ? '<tr><td colspan="2" style="color:#9C918E;">Tidak ada pembayaran hutang pada periode ini.</td></tr>'
+      : (data.debtPayByCategory || []).map(function (x) { return '<tr><td>' + escapeHtml(x.kategori) + '</td><td style="text-align:right;"><strong>' + formatRupiah(x.total) + '</strong></td></tr>'; }).join('');
+
+    const payDetailRows = (data.paymentItems || []).length === 0
+      ? '<tr><td colspan="5" style="color:#9C918E;">Tidak ada transaksi pembayaran pada periode ini.</td></tr>'
+      : (data.paymentItems || []).map(function (p) {
+          return '<tr><td>' + escapeHtml(p.tanggal) + '</td><td>' + getStatusBadgeHtml(p.jenis) + '</td><td>' + escapeHtml(p.nama) + '</td><td>' + escapeHtml(p.metode) + '</td><td style="text-align:right;"><strong>' + formatRupiah(p.nominal) + '</strong></td></tr>';
+        }).join('');
+
+    const periodLabel = APP_STATE.reportMonth === 'ALL'
+      ? 'Tahun ' + APP_STATE.reportYear
+      : MONTH_NAMES[parseInt(APP_STATE.reportMonth, 10)] + ' ' + APP_STATE.reportYear;
+
+    container.innerHTML =
+      '<div class="glass-panel">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">' +
+          '<div><div class="panel-title">Filter Periode Laporan</div><div style="font-size:12px;color:#9C918E;margin-top:4px;">Menampilkan rekapitulasi: <strong style="color:#C6A66B;">' + periodLabel + '</strong></div></div>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">' +
+            '<select id="repMonth" class="form-control" style="width:auto;padding:7px 10px;font-size:12.5px;" onchange="changeReportPeriod()">' + monthOpts + '</select>' +
+            '<select id="repYear" class="form-control" style="width:auto;padding:7px 10px;font-size:12.5px;" onchange="changeReportPeriod()">' + yearOpts + '</select>' +
+            '<button class="btn btn-primary btn-sm" onclick="window.print()">Cetak Laporan</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="cards-grid">' +
+        '<div class="stat-card"><div class="stat-label">Total Uang Masuk</div><div class="stat-value" style="color:#C6A66B;">' + formatRupiah(s.totalUangMasuk) + '</div><div class="stat-meta">Murni pemasukan</div></div>' +
+        '<div class="stat-card"><div class="stat-label">Total Bayar Hutang</div><div class="stat-value" style="color:#E2D8D5;">' + formatRupiah(s.totalBayarHutang) + '</div><div class="stat-meta">Cicilan terbayar</div></div>' +
+        '<div class="stat-card"><div class="stat-label">Terima Piutang</div><div class="stat-value" style="color:#C6A66B;">' + formatRupiah(s.totalTerimaPiutang) + '</div><div class="stat-meta">Terpisah dari uang masuk</div></div>' +
+        '<div class="stat-card"><div class="stat-label">Arus Kas Bersih</div><div class="stat-value" style="color:' + (s.arusKasBersih >= 0 ? '#C6A66B' : '#F0B5B5') + ';">' + formatRupiah(s.arusKasBersih) + '</div><div class="stat-meta">Uang masuk - Bayar hutang</div></div>' +
+      '</div>' +
+      '<div class="cards-grid-2">' +
+        '<div class="glass-panel"><div class="panel-header"><div class="panel-title">Uang Masuk per Sumber</div></div><table class="data-table" style="min-width:100%;"><thead><tr><th>Sumber Dana</th><th style="text-align:right;">Total</th></tr></thead><tbody>' + srcRows + '</tbody></table></div>' +
+        '<div class="glass-panel"><div class="panel-header"><div class="panel-title">Bayar Hutang per Kategori</div></div><table class="data-table" style="min-width:100%;"><thead><tr><th>Kategori</th><th style="text-align:right;">Total</th></tr></thead><tbody>' + payKatRows + '</tbody></table></div>' +
+      '</div>' +
+      '<div class="glass-panel"><div class="panel-header"><div class="panel-title">Rincian Transaksi Pembayaran (' + periodLabel + ')</div></div><div class="table-responsive"><table class="data-table"><thead><tr><th>Tanggal</th><th>Jenis</th><th>Nama</th><th>Metode</th><th style="text-align:right;">Nominal</th></tr></thead><tbody>' + payDetailRows + '</tbody></table></div></div>';
+  }
+
+  /* ================= MODUL HUTANG (FULL CRUD + JADWAL) ================= */
+  function loadDebtCategoryView(pageKey) {
+    const kategori = PAGE_TO_DEBT_CATEGORY[pageKey];
+    const container = document.getElementById('debt-view-' + pageKey);
+    if (!container || !kategori) return;
+    Promise.all([
+      callServer('getDebtsByCategory', [kategori], { loadingText: 'Memuat ' + kategori + '...' }),
+      callServer('getCreditorOptions', [], { loading: false })
+    ]).then(function (results) {
+      if (results[1] && results[1].success) APP_STATE.creditorOptions = results[1].data || [];
+      if (!results[0] || !results[0].success) return;
+      APP_STATE.currentDebts[kategori] = results[0].data.items;
+      renderDebtCategoryView(container, pageKey, kategori, results[0].data);
+    });
+  }
+
+  function renderDebtCategoryView(container, pageKey, kategori, data) {
+    const s = data.summary;
+    const items = data.items || [];
+    const summaryHtml =
+      '<div class="cards-grid">' +
+        '<div class="stat-card"><div class="stat-label">Total Kewajiban</div><div class="stat-value">' + formatRupiah(s.totalKewajiban) + '</div><div class="stat-meta">' + escapeHtml(kategori) + '</div></div>' +
+        '<div class="stat-card"><div class="stat-label">Sudah Dibayar</div><div class="stat-value" style="color:#C6A66B;">' + formatRupiah(s.totalDibayar) + '</div><div class="stat-meta">' + s.countLunas + ' lunas</div></div>' +
+        '<div class="stat-card"><div class="stat-label">Sisa Kewajiban</div><div class="stat-value" style="color:#E2D8D5;">' + formatRupiah(s.totalSisa) + '</div><div class="stat-meta">' + s.countAktif + ' aktif</div></div>' +
+        '<div class="stat-card"><div class="stat-label">Total Item</div><div class="stat-value">' + items.length + '</div><div class="stat-meta">Aktif &amp; Lunas</div></div>' +
+      '</div>';
+
+    const bodyHtml = items.length === 0
+      ? '<div class="empty-state">Belum ada data ' + escapeHtml(kategori) + '</div>'
+      : '<div class="table-responsive"><table class="data-table"><thead><tr><th>Nama Utang</th><th>Kreditur</th><th>Frekuensi</th><th>Cicilan</th><th>Total</th><th>Sisa</th><th>Status</th><th>Aksi</th></tr></thead><tbody>' +
+        items.map(function (item) {
+          return '<tr><td><strong>' + escapeHtml(item.nama_utang) + '</strong></td><td>' + escapeHtml(item.creditor_name) + '</td><td>' + escapeHtml(item.frekuensi) + '</td><td>' + formatRupiah(item.nominal_cicilan) + '</td><td><strong>' + formatRupiah(item.total_kewajiban) + '</strong></td><td><strong style="color:#C6A66B;">' + formatRupiah(item.sisa_kewajiban) + '</strong></td><td>' + getStatusBadgeHtml(item.status) + '</td><td style="white-space:nowrap;"><button class="btn btn-outline btn-sm" onclick="openDebtDetailModal(\'' + item.debt_id + '\')">Detail</button> ' + (item.sisa_kewajiban > 0 ? '<button class="btn btn-primary btn-sm" onclick="openPayDebtModal(\'' + pageKey + '\', \'' + item.debt_id + '\')">Bayar</button> ' : '') + '<button class="btn btn-outline btn-sm" onclick="openEditDebtModal(\'' + pageKey + '\', \'' + item.debt_id + '\')">Edit</button> <button class="btn btn-outline btn-sm" style="color:#F0B5B5;" onclick="confirmDeleteDebt(\'' + pageKey + '\', \'' + item.debt_id + '\', \'' + escapeHtml(item.nama_utang) + '\')">Hapus</button></td></tr>';
+        }).join('') + '</tbody></table></div>';
+
+    container.innerHTML = summaryHtml + '<div class="glass-panel"><div class="panel-header"><div class="panel-title">Daftar ' + escapeHtml(kategori) + '</div><button class="btn btn-primary btn-sm" onclick="openAddDebtModal(\'' + pageKey + '\')">+ Tambah ' + escapeHtml(kategori) + '</button></div>' + bodyHtml + '</div>';
+  }
+
+  function buildCreditorSelectHtml(selectedId) {
+    let opts = '<option value="">-- Tanpa Kontak --</option>';
+    (APP_STATE.creditorOptions || []).forEach(function (c) {
+      opts += '<option value="' + escapeHtml(c.contact_id) + '"' + (String(c.contact_id) === String(selectedId) ? ' selected' : '') + '>' + escapeHtml(c.nama) + '</option>';
+    });
+    return opts;
+  }
+
+  function openAddDebtModal(pageKey) {
+    const kategori = PAGE_TO_DEBT_CATEGORY[pageKey];
+    const today = getTodayInputDate();
+    const defaultPeriods = 12;
+    const defaultEndDate = addPeriodsToDate(today, 'Bulanan', defaultPeriods);
+
+    openModal('Tambah ' + kategori,
+      '<div class="form-group"><label class="form-label">Nama Utang *</label><input id="fDebtName" type="text" class="form-control"></div>' +
+      '<div class="form-group"><label class="form-label">Kreditur</label><select id="fDebtCreditor" class="form-control">' + buildCreditorSelectHtml('') + '</select></div>' +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px;">' +
+        '<div class="form-group" style="margin:0;"><label class="form-label">Frekuensi *</label><select id="fDebtFreq" class="form-control" onchange="syncDebtEndDateFromPeriods()"><option value="Bulanan" selected>Bulanan</option><option value="Mingguan">Mingguan</option><option value="Harian">Harian</option><option value="Tahunan">Tahunan</option></select></div>' +
+        '<div class="form-group" style="margin:0;"><label class="form-label">Jumlah Periode *</label><input id="fDebtPeriods" type="number" min="1" value="' + defaultPeriods + '" class="form-control" oninput="syncDebtEndDateFromPeriods()"></div>' +
+      '</div>' +
+      '<div class="form-group"><label class="form-label">Nominal Cicilan (Rp) *</label><input id="fDebtAmount" type="number" min="1" class="form-control" oninput="updateLiveTotalDebt()"></div>' +
+      '<div style="background:rgba(20,19,20,0.65);border:1px solid rgba(198,166,107,0.3);padding:12px;border-radius:12px;margin-bottom:14px;display:flex;justify-content:space-between;color:#E2D8D5;"><span>Total Kewajiban</span><strong id="fDebtTotalPreview" style="color:#C6A66B;">Rp0</strong></div>' +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px;">' +
+        '<div class="form-group" style="margin:0;"><label class="form-label">Tgl Jatuh Tempo *</label><input id="fDebtFirstDue" type="date" value="' + today + '" class="form-control" onchange="syncDebtEndDateFromPeriods()"></div>' +
+        '<div class="form-group" style="margin:0;"><label class="form-label">Tgl Berakhir *</label><input id="fDebtEndDate" type="date" value="' + defaultEndDate + '" class="form-control" onchange="syncDebtPeriodsFromEndDate()"></div>' +
+      '</div>' +
+      '<div class="form-group"><label class="form-label">Catatan</label><textarea id="fDebtNote" class="form-control" rows="2"></textarea></div>',
+      '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-primary" onclick="submitCreateDebt(\'' + pageKey + '\')">Simpan</button>'
+    );
+  }
+
+  function syncDebtEndDateFromPeriods() {
+    const dueEl = document.getElementById('fDebtFirstDue');
+    const freqEl = document.getElementById('fDebtFreq');
+    const periodsEl = document.getElementById('fDebtPeriods');
+    const endEl = document.getElementById('fDebtEndDate');
+    if (!dueEl || !freqEl || !periodsEl || !endEl) return;
+
+    const periods = Math.max(1, parseInt(periodsEl.value, 10) || 1);
+    if (dueEl.value) {
+      endEl.value = addPeriodsToDate(dueEl.value, freqEl.value, periods);
+    }
+    updateLiveTotalDebt();
+  }
+
+  function syncDebtPeriodsFromEndDate() {
+    const dueEl = document.getElementById('fDebtFirstDue');
+    const freqEl = document.getElementById('fDebtFreq');
+    const periodsEl = document.getElementById('fDebtPeriods');
+    const endEl = document.getElementById('fDebtEndDate');
+    if (!dueEl || !freqEl || !periodsEl || !endEl) return;
+
+    if (dueEl.value && endEl.value) {
+      if (endEl.value < dueEl.value) {
+        endEl.value = dueEl.value;
+      }
+      periodsEl.value = calcPeriodsBetween(dueEl.value, endEl.value, freqEl.value);
+    }
+    updateLiveTotalDebt();
+  }
+
+  function updateLiveTotalDebt() {
+    const p = document.getElementById('fDebtTotalPreview');
+    const amt = Number(document.getElementById('fDebtAmount').value) || 0;
+    const periods = Math.max(0, parseInt(document.getElementById('fDebtPeriods').value, 10) || 0);
+    if (p) p.textContent = formatRupiah(amt * periods);
+  }
+
+  function submitCreateDebt(pageKey) {
+    const firstDue = document.getElementById('fDebtFirstDue').value;
+    const payload = {
+      kategori: PAGE_TO_DEBT_CATEGORY[pageKey],
+      nama_utang: document.getElementById('fDebtName').value.trim(),
+      creditor_id: document.getElementById('fDebtCreditor').value,
+      frekuensi: document.getElementById('fDebtFreq').value,
+      nominal_cicilan: Number(document.getElementById('fDebtAmount').value),
+      jumlah_periode: parseInt(document.getElementById('fDebtPeriods').value, 10),
+      tanggal_mulai: firstDue,
+      jatuh_tempo_pertama: firstDue,
+      catatan: document.getElementById('fDebtNote').value.trim()
+    };
+    callServer('createDebt', [payload], { loadingText: 'Menyimpan...' }).then(function (res) {
+      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadDebtCategoryView(pageKey); }
+      else showToast((res && res.message) || 'Gagal.', 'error');
+    });
+  }
+
+  function openDebtDetailModal(debtId) {
+    callServer('getDebtDetail', [debtId], { loadingText: 'Memuat jadwal...' }).then(function (res) {
+      if (!res || !res.success) return;
+      const d = res.data;
+      const rows = (d.schedules || []).map(function (sch) {
+        return '<tr><td>' + sch.periode_ke + '</td><td>' + escapeHtml(sch.tanggal_jatuh_tempo) + '</td><td>' + formatRupiah(sch.nominal_tagihan) + '</td><td>' + formatRupiah(sch.nominal_dibayar) + '</td><td><strong style="color:#C6A66B;">' + formatRupiah(sch.sisa_tagihan) + '</strong></td><td>' + getStatusBadgeHtml(sch.status) + '</td></tr>';
+      }).join('');
+      openModal('Detail Hutang', '<div class="table-responsive"><table class="data-table" style="min-width:100%;"><thead><tr><th>Ke</th><th>JT</th><th>Tagihan</th><th>Dibayar</th><th>Sisa</th><th>Status</th></tr></thead><tbody>' + rows + '</tbody></table></div>', '<button class="btn btn-outline" onclick="closeModal()">Tutup</button>');
+    });
+  }
+
+  function openEditDebtModal(pageKey, debtId) {
+    const item = (APP_STATE.currentDebts[PAGE_TO_DEBT_CATEGORY[pageKey]] || []).find(function (d) { return d.debt_id === debtId; });
+    if (!item) return;
+    openModal('Edit Hutang',
+      '<div class="form-group"><label class="form-label">Nama Utang *</label><input id="eDebtName" type="text" class="form-control" value="' + escapeHtml(item.nama_utang) + '"></div>' +
+      '<div class="form-group"><label class="form-label">Kreditur</label><select id="eDebtCreditor" class="form-control">' + buildCreditorSelectHtml(item.creditor_id) + '</select></div>' +
+      '<div class="form-group"><label class="form-label">Catatan</label><textarea id="eDebtNote" class="form-control" rows="2">' + escapeHtml(item.catatan) + '</textarea></div>',
+      '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-primary" onclick="submitUpdateDebt(\'' + pageKey + '\', \'' + debtId + '\')">Simpan</button>'
+    );
+  }
+
+  function submitUpdateDebt(pageKey, debtId) {
+    callServer('updateDebt', [{ debt_id: debtId, nama_utang: document.getElementById('eDebtName').value.trim(), creditor_id: document.getElementById('eDebtCreditor').value, catatan: document.getElementById('eDebtNote').value.trim() }], { loadingText: 'Memperbarui...' }).then(function (res) {
+      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadDebtCategoryView(pageKey); }
+      else showToast((res && res.message) || 'Gagal.', 'error');
+    });
+  }
+
+  function openPayDebtModal(pageKey, debtId) {
+    const item = (APP_STATE.currentDebts[PAGE_TO_DEBT_CATEGORY[pageKey]] || []).find(function (d) { return d.debt_id === debtId; });
+    if (!item) return;
+    openModal('Bayar Hutang',
+      '<div class="form-group"><label class="form-label">Tanggal *</label><input id="pDebtDate" type="date" value="' + getTodayInputDate() + '" class="form-control"></div>' +
+      '<div class="form-group"><label class="form-label">Nominal (Rp) *</label><input id="pDebtAmount" type="number" min="1" max="' + item.sisa_kewajiban + '" value="' + Math.min(item.nominal_cicilan, item.sisa_kewajiban) + '" class="form-control"></div>' +
+      '<div class="form-group"><label class="form-label">Metode *</label><select id="pDebtMethod" class="form-control"><option value="Transfer">Transfer</option><option value="Tunai">Tunai</option><option value="QRIS">QRIS</option><option value="Lainnya">Lainnya</option></select></div>' +
+      '<div class="form-group"><label class="form-label">Keterangan</label><textarea id="pDebtNote" class="form-control" rows="2"></textarea></div>',
+      '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-primary" onclick="submitPayDebt(\'' + pageKey + '\', \'' + debtId + '\')">Konfirmasi</button>'
+    );
+  }
+
+  function submitPayDebt(pageKey, debtId) {
+    callServer('recordDebtPayment', [{ debt_id: debtId, tanggal_transaksi: document.getElementById('pDebtDate').value, nominal: Number(document.getElementById('pDebtAmount').value), metode: document.getElementById('pDebtMethod').value, keterangan: document.getElementById('pDebtNote').value.trim() }], { loadingText: 'Memproses...' }).then(function (res) {
+      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadDebtCategoryView(pageKey); }
+      else showToast((res && res.message) || 'Gagal.', 'error');
+    });
+  }
+
+  function confirmDeleteDebt(pageKey, debtId, nama) {
+    openModal('Konfirmasi Hapus', '<p style="color:#E2D8D5;">Hapus <strong>' + escapeHtml(nama) + '</strong>?</p>', '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-secondary" onclick="submitDeleteDebt(\'' + pageKey + '\', \'' + debtId + '\')">Ya, Hapus</button>');
+  }
+
+  function submitDeleteDebt(pageKey, debtId) {
+    callServer('deleteDebt', [debtId], { loadingText: 'Menghapus...' }).then(function (res) {
+      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadDebtCategoryView(pageKey); }
+      else showToast((res && res.message) || 'Gagal.', 'error');
+    });
+  }
+
+  /* ================= MODUL PIUTANG (FULL CRUD) ================= */
+  function loadReceivablesView() {
+    const container = document.getElementById('receivable-view-container');
+    if (!container) return;
+    Promise.all([callServer('getReceivables', [APP_STATE.receivableFilter], { loadingText: 'Memuat piutang...' }), callServer('getDebtorOptions', [], { loading: false })]).then(function (results) {
+      if (results[1] && results[1].success) APP_STATE.debtorOptions = results[1].data || [];
+      if (!results[0] || !results[0].success) return;
+      APP_STATE.currentReceivables = results[0].data.items || [];
+      renderReceivablesView(container, results[0].data);
+    });
+  }
+
+  function changeReceivableFilter(val) { APP_STATE.receivableFilter = val; loadReceivablesView(); }
+  function buildDebtorSelectHtml(selectedId) {
+    let opts = '<option value="">-- Tanpa Kontak --</option>';
+    (APP_STATE.debtorOptions || []).forEach(function (c) { opts += '<option value="' + escapeHtml(c.contact_id) + '"' + (String(c.contact_id) === String(selectedId) ? ' selected' : '') + '>' + escapeHtml(c.nama) + '</option>'; });
+    return opts;
+  }
+
+  function renderReceivablesView(container, data) {
+    const s = data.summary || {};
+    const items = data.items || [];
+    const summaryHtml = '<div class="cards-grid"><div class="stat-card"><div class="stat-label">Total Piutang</div><div class="stat-value">' + formatRupiah(s.totalPiutang) + '</div></div><div class="stat-card"><div class="stat-label">Diterima</div><div class="stat-value" style="color:#C6A66B;">' + formatRupiah(s.totalDiterima) + '</div></div><div class="stat-card"><div class="stat-label">Sisa Piutang</div><div class="stat-value" style="color:#E2D8D5;">' + formatRupiah(s.totalSisa) + '</div></div><div class="stat-card"><div class="stat-label">Item</div><div class="stat-value">' + items.length + '</div></div></div>';
+    const bodyHtml = items.length === 0 ? '<div class="empty-state">Belum ada data Piutang</div>' : '<div class="table-responsive"><table class="data-table"><thead><tr><th>Nama</th><th>Debitur</th><th>JT</th><th>Total</th><th>Sisa</th><th>Status</th><th>Aksi</th></tr></thead><tbody>' + items.map(function (r) {
+      return '<tr><td><strong>' + escapeHtml(r.nama_piutang) + '</strong></td><td>' + escapeHtml(r.debtor_name) + '</td><td>' + escapeHtml(r.tanggal_jatuh_tempo) + '</td><td>' + formatRupiah(r.nominal_piutang) + '</td><td><strong style="color:#C6A66B;">' + formatRupiah(r.sisa_piutang) + '</strong></td><td>' + getStatusBadgeHtml(r.status) + '</td><td style="white-space:nowrap;"><button class="btn btn-outline btn-sm" onclick="openReceivableDetailModal(\'' + r.receivable_id + '\')">Detail</button> ' + (r.sisa_piutang > 0 ? '<button class="btn btn-primary btn-sm" onclick="openReceivePaymentModal(\'' + r.receivable_id + '\')">Terima</button> ' : '') + '<button class="btn btn-outline btn-sm" onclick="openEditReceivableModal(\'' + r.receivable_id + '\')">Edit</button> <button class="btn btn-outline btn-sm" style="color:#F0B5B5;" onclick="confirmDeleteReceivable(\'' + r.receivable_id + '\', \'' + escapeHtml(r.nama_piutang) + '\')">Hapus</button></td></tr>';
+    }).join('') + '</tbody></table></div>';
+    container.innerHTML = summaryHtml + '<div class="glass-panel"><div class="panel-header"><div class="panel-title">Daftar Piutang</div><div style="display:flex;gap:8px;"><select class="form-control" style="width:auto;padding:7px 10px;" onchange="changeReceivableFilter(this.value)"><option value="ALL"' + (APP_STATE.receivableFilter === 'ALL' ? ' selected' : '') + '>Semua</option><option value="Belum Dibayar"' + (APP_STATE.receivableFilter === 'Belum Dibayar' ? ' selected' : '') + '>Belum Dibayar</option><option value="Sebagian"' + (APP_STATE.receivableFilter === 'Sebagian' ? ' selected' : '') + '>Sebagian</option><option value="Lunas"' + (APP_STATE.receivableFilter === 'Lunas' ? ' selected' : '') + '>Lunas</option><option value="Terlambat"' + (APP_STATE.receivableFilter === 'Terlambat' ? ' selected' : '') + '>Terlambat</option></select><button class="btn btn-primary btn-sm" onclick="openAddReceivableModal()">+ Tambah</button></div></div>' + bodyHtml + '</div>';
+  }
+
+  function openAddReceivableModal() {
+    const today = getTodayInputDate();
+    openModal('Tambah Piutang', '<div class="form-group"><label class="form-label">Nama Piutang *</label><input id="fRcvName" type="text" class="form-control"></div><div class="form-group"><label class="form-label">Debitur</label><select id="fRcvDebtor" class="form-control">' + buildDebtorSelectHtml('') + '</select></div><div class="form-group"><label class="form-label">Nominal *</label><input id="fRcvAmount" type="number" min="1" class="form-control"></div><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px;"><div class="form-group" style="margin:0;"><label class="form-label">Tgl Pemberian *</label><input id="fRcvStart" type="date" value="' + today + '" class="form-control"></div><div class="form-group" style="margin:0;"><label class="form-label">Jatuh Tempo *</label><input id="fRcvDue" type="date" value="' + today + '" class="form-control"></div></div><div class="form-group"><label class="form-label">Catatan</label><textarea id="fRcvNote" class="form-control" rows="2"></textarea></div>', '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-primary" onclick="submitCreateReceivable()">Simpan</button>');
+  }
+
+  function submitCreateReceivable() {
+    callServer('createReceivable', [{ nama_piutang: document.getElementById('fRcvName').value.trim(), debtor_id: document.getElementById('fRcvDebtor').value, nominal_piutang: Number(document.getElementById('fRcvAmount').value), tanggal_pemberian: document.getElementById('fRcvStart').value, tanggal_jatuh_tempo: document.getElementById('fRcvDue').value, catatan: document.getElementById('fRcvNote').value.trim() }], { loadingText: 'Menyimpan...' }).then(function (res) {
+      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadReceivablesView(); } else showToast((res && res.message) || 'Gagal.', 'error');
+    });
+  }
+
+  function openReceivableDetailModal(id) {
+    callServer('getReceivableDetail', [id], { loadingText: 'Memuat...' }).then(function (res) {
+      if (!res || !res.success) return;
+      const r = res.data;
+      const rows = (r.payments || []).map(function (p) { return '<tr><td>' + escapeHtml(p.tanggal_transaksi) + '</td><td>' + escapeHtml(p.metode) + '</td><td>' + formatRupiah(p.nominal) + '</td></tr>'; }).join('');
+      openModal('Detail Piutang', rows ? '<div class="table-responsive"><table class="data-table" style="min-width:100%;"><thead><tr><th>Tanggal</th><th>Metode</th><th>Nominal</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p style="color:#9C918E;">Belum ada pembayaran diterima.</p>', '<button class="btn btn-outline" onclick="closeModal()">Tutup</button>');
+    });
+  }
+
+  function openReceivePaymentModal(id) {
+    const r = APP_STATE.currentReceivables.find(function (x) { return x.receivable_id === id; });
+    if (!r) return;
+    openModal('Terima Pembayaran Piutang', '<div class="form-group"><label class="form-label">Tanggal *</label><input id="pRcvDate" type="date" value="' + getTodayInputDate() + '" class="form-control"></div><div class="form-group"><label class="form-label">Nominal *</label><input id="pRcvAmount" type="number" min="1" max="' + r.sisa_piutang + '" value="' + r.sisa_piutang + '" class="form-control"></div><div class="form-group"><label class="form-label">Metode *</label><select id="pRcvMethod" class="form-control"><option value="Transfer">Transfer</option><option value="Tunai">Tunai</option><option value="QRIS">QRIS</option><option value="Lainnya">Lainnya</option></select></div><div class="form-group"><label class="form-label">Keterangan</label><textarea id="pRcvNote" class="form-control" rows="2"></textarea></div>', '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-primary" onclick="submitReceivePayment(\'' + id + '\')">Simpan</button>');
+  }
+
+  function submitReceivePayment(id) {
+    callServer('recordReceivablePayment', [{ receivable_id: id, tanggal_transaksi: document.getElementById('pRcvDate').value, nominal: Number(document.getElementById('pRcvAmount').value), metode: document.getElementById('pRcvMethod').value, keterangan: document.getElementById('pRcvNote').value.trim() }], { loadingText: 'Menyimpan...' }).then(function (res) {
+      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadReceivablesView(); } else showToast((res && res.message) || 'Gagal.', 'error');
+    });
+  }
+
+  function openEditReceivableModal(id) {
+    const r = APP_STATE.currentReceivables.find(function (x) { return x.receivable_id === id; });
+    if (!r) return;
+    openModal('Edit Piutang', '<div class="form-group"><label class="form-label">Nama *</label><input id="eRcvName" type="text" class="form-control" value="' + escapeHtml(r.nama_piutang) + '"></div><div class="form-group"><label class="form-label">Debitur</label><select id="eRcvDebtor" class="form-control">' + buildDebtorSelectHtml(r.debtor_id) + '</select></div><div class="form-group"><label class="form-label">JT *</label><input id="eRcvDue" type="date" value="' + indoDateToInput(r.tanggal_jatuh_tempo) + '" class="form-control"></div><div class="form-group"><label class="form-label">Catatan</label><textarea id="eRcvNote" class="form-control" rows="2">' + escapeHtml(r.catatan) + '</textarea></div>', '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-primary" onclick="submitUpdateReceivable(\'' + id + '\')">Simpan</button>');
+  }
+
+  function submitUpdateReceivable(id) {
+    callServer('updateReceivable', [{ receivable_id: id, nama_piutang: document.getElementById('eRcvName').value.trim(), debtor_id: document.getElementById('eRcvDebtor').value, tanggal_jatuh_tempo: document.getElementById('eRcvDue').value, catatan: document.getElementById('eRcvNote').value.trim() }], { loadingText: 'Memperbarui...' }).then(function (res) {
+      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadReceivablesView(); } else showToast((res && res.message) || 'Gagal.', 'error');
+    });
+  }
+
+  function confirmDeleteReceivable(id, nama) {
+    openModal('Konfirmasi Hapus', '<p style="color:#E2D8D5;">Hapus piutang <strong>' + escapeHtml(nama) + '</strong>?</p>', '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-secondary" onclick="submitDeleteReceivable(\'' + id + '\')">Ya, Hapus</button>');
+  }
+
+  function submitDeleteReceivable(id) {
+    callServer('deleteReceivable', [id], { loadingText: 'Menghapus...' }).then(function (res) {
+      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadReceivablesView(); } else showToast((res && res.message) || 'Gagal.', 'error');
+    });
+  }
+
+  /* ================= MODUL UANG MASUK (FULL CRUD) ================= */
+  function loadIncomesView() {
+    const container = document.getElementById('income-view-container');
+    if (!container) return;
+    callServer('getIncomes', [APP_STATE.incomeFilter], { loadingText: 'Memuat uang masuk...' }).then(function (res) {
+      if (!res || !res.success) return;
+      APP_STATE.currentIncomes = res.data.items || [];
+      renderIncomesView(container, res.data);
+    });
+  }
+
+  function changeIncomeFilter(val) { APP_STATE.incomeFilter = val; loadIncomesView(); }
+
+  function renderIncomesView(container, data) {
+    const s = data.summary || {};
+    const items = data.items || [];
+    const summaryHtml = '<div class="cards-grid"><div class="stat-card"><div class="stat-label">Bulan Ini</div><div class="stat-value" style="color:#C6A66B;">' + formatRupiah(s.totalBulanIni) + '</div></div><div class="stat-card"><div class="stat-label">Tahun Ini</div><div class="stat-value">' + formatRupiah(s.totalTahunIni) + '</div></div><div class="stat-card"><div class="stat-label">Total</div><div class="stat-value" style="color:#E2D8D5;">' + formatRupiah(s.totalSemua) + '</div></div><div class="stat-card"><div class="stat-label">Transaksi</div><div class="stat-value">' + (s.totalItem || 0) + '</div></div></div>';
+    const bodyHtml = items.length === 0 ? '<div class="empty-state">Belum ada data Uang Masuk</div>' : '<div class="table-responsive"><table class="data-table"><thead><tr><th>Tanggal</th><th>Sumber</th><th>Nominal</th><th>Keterangan</th><th>Aksi</th></tr></thead><tbody>' + items.map(function (inc) {
+      return '<tr><td>' + escapeHtml(inc.tanggal) + '</td><td>' + getStatusBadgeHtml(inc.sumber_dana) + '</td><td><strong style="color:#C6A66B;">' + formatRupiah(inc.nominal) + '</strong></td><td>' + escapeHtml(inc.keterangan || '-') + '</td><td style="white-space:nowrap;"><button class="btn btn-outline btn-sm" onclick="openEditIncomeModal(\'' + inc.income_id + '\')">Edit</button> <button class="btn btn-outline btn-sm" style="color:#F0B5B5;" onclick="confirmDeleteIncome(\'' + inc.income_id + '\', \'' + escapeHtml(inc.sumber_dana) + '\')">Hapus</button></td></tr>';
+    }).join('') + '</tbody></table></div>';
+    container.innerHTML = summaryHtml + '<div class="glass-panel"><div class="panel-header"><div class="panel-title">Riwayat Uang Masuk</div><div style="display:flex;gap:8px;"><select class="form-control" style="width:auto;padding:7px 10px;" onchange="changeIncomeFilter(this.value)"><option value="ALL"' + (APP_STATE.incomeFilter === 'ALL' ? ' selected' : '') + '>Semua</option><option value="Gaji"' + (APP_STATE.incomeFilter === 'Gaji' ? ' selected' : '') + '>Gaji</option><option value="Bisnis"' + (APP_STATE.incomeFilter === 'Bisnis' ? ' selected' : '') + '>Bisnis</option><option value="Freelance"' + (APP_STATE.incomeFilter === 'Freelance' ? ' selected' : '') + '>Freelance</option><option value="Bonus"' + (APP_STATE.incomeFilter === 'Bonus' ? ' selected' : '') + '>Bonus</option><option value="Lainnya"' + (APP_STATE.incomeFilter === 'Lainnya' ? ' selected' : '') + '>Lainnya</option></select><button class="btn btn-primary btn-sm" onclick="openAddIncomeModal()">+ Tambah</button></div></div>' + bodyHtml + '</div>';
+  }
+
+  function openAddIncomeModal() {
+    openModal('Tambah Uang Masuk', '<div class="form-group"><label class="form-label">Tanggal *</label><input id="fIncDate" type="date" value="' + getTodayInputDate() + '" class="form-control"></div><div class="form-group"><label class="form-label">Sumber Dana *</label><select id="fIncSource" class="form-control"><option value="Gaji">Gaji</option><option value="Bisnis">Bisnis</option><option value="Freelance">Freelance</option><option value="Bonus">Bonus</option><option value="Lainnya">Lainnya</option></select></div><div class="form-group"><label class="form-label">Nominal *</label><input id="fIncAmount" type="number" min="1" class="form-control"></div><div class="form-group"><label class="form-label">Keterangan</label><textarea id="fIncNote" class="form-control" rows="2"></textarea></div>', '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-primary" onclick="submitCreateIncome()">Simpan</button>');
+  }
+
+  function submitCreateIncome() {
+    callServer('createIncome', [{ tanggal: document.getElementById('fIncDate').value, sumber_dana: document.getElementById('fIncSource').value, nominal: Number(document.getElementById('fIncAmount').value), keterangan: document.getElementById('fIncNote').value.trim() }], { loadingText: 'Menyimpan...' }).then(function (res) {
+      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadIncomesView(); } else showToast((res && res.message) || 'Gagal.', 'error');
+    });
+  }
+
+  function openEditIncomeModal(id) {
+    const inc = APP_STATE.currentIncomes.find(function (x) { return x.income_id === id; });
+    if (!inc) return;
+    openModal('Edit Uang Masuk', '<div class="form-group"><label class="form-label">Tanggal *</label><input id="eIncDate" type="date" value="' + indoDateToInput(inc.tanggal) + '" class="form-control"></div><div class="form-group"><label class="form-label">Sumber Dana *</label><select id="eIncSource" class="form-control">' + ['Gaji','Bisnis','Freelance','Bonus','Lainnya'].map(function (s) { return '<option value="' + s + '"' + (inc.sumber_dana === s ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></div><div class="form-group"><label class="form-label">Nominal *</label><input id="eIncAmount" type="number" min="1" value="' + inc.nominal + '" class="form-control"></div><div class="form-group"><label class="form-label">Keterangan</label><textarea id="eIncNote" class="form-control" rows="2">' + escapeHtml(inc.keterangan) + '</textarea></div>', '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-primary" onclick="submitUpdateIncome(\'' + id + '\')">Simpan</button>');
+  }
+
+  function submitUpdateIncome(id) {
+    callServer('updateIncome', [{ income_id: id, tanggal: document.getElementById('eIncDate').value, sumber_dana: document.getElementById('eIncSource').value, nominal: Number(document.getElementById('eIncAmount').value), keterangan: document.getElementById('eIncNote').value.trim() }], { loadingText: 'Memperbarui...' }).then(function (res) {
+      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadIncomesView(); } else showToast((res && res.message) || 'Gagal.', 'error');
+    });
+  }
+
+  function confirmDeleteIncome(id, sumber) {
+    openModal('Konfirmasi Hapus', '<p style="color:#E2D8D5;">Hapus uang masuk <strong>' + escapeHtml(sumber) + '</strong>?</p>', '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-secondary" onclick="submitDeleteIncome(\'' + id + '\')">Ya, Hapus</button>');
+  }
+
+  function submitDeleteIncome(id) {
+    callServer('deleteIncome', [id], { loadingText: 'Menghapus...' }).then(function (res) {
+      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadIncomesView(); } else showToast((res && res.message) || 'Gagal.', 'error');
+    });
+  }
+
+  /* ================= MODUL KONTAK (FULL CRUD) ================= */
+  function loadContactsView() {
+    const container = document.getElementById('contact-view-container');
+    if (!container) return;
+    callServer('getContacts', [APP_STATE.contactFilter], { loadingText: 'Memuat kontak...' }).then(function (res) {
+      if (!res || !res.success) return;
+      APP_STATE.currentContacts = res.data.items || [];
+      renderContactsView(container, res.data);
+    });
+  }
+
+  function changeContactFilter(val) { APP_STATE.contactFilter = val; loadContactsView(); }
+
+  function renderContactsView(container, data) {
+    const s = data.summary || {};
+    const items = data.items || [];
+    const summaryHtml = '<div class="cards-grid"><div class="stat-card"><div class="stat-label">Total</div><div class="stat-value">' + (s.totalKontak || 0) + '</div></div><div class="stat-card"><div class="stat-label">Kreditur</div><div class="stat-value" style="color:#E2D8D5;">' + (s.countKreditur || 0) + '</div></div><div class="stat-card"><div class="stat-label">Debitur</div><div class="stat-value" style="color:#C6A66B;">' + (s.countDebitur || 0) + '</div></div><div class="stat-card"><div class="stat-label">Keduanya</div><div class="stat-value">' + (s.countKeduanya || 0) + '</div></div></div>';
+    const bodyHtml = items.length === 0 ? '<div class="empty-state">Belum ada data Kontak</div>' : '<div class="table-responsive"><table class="data-table"><thead><tr><th>Nama</th><th>Kategori</th><th>Telepon</th><th>Alamat</th><th>Aksi</th></tr></thead><tbody>' + items.map(function (c) {
+      return '<tr><td><strong>' + escapeHtml(c.nama) + '</strong></td><td>' + getStatusBadgeHtml(c.kategori_kontak) + '</td><td>' + escapeHtml(c.nomor_telepon || '-') + '</td><td>' + escapeHtml(c.alamat || '-') + '</td><td style="white-space:nowrap;"><button class="btn btn-outline btn-sm" onclick="openEditContactModal(\'' + c.contact_id + '\')">Edit</button> <button class="btn btn-outline btn-sm" style="color:#F0B5B5;" onclick="confirmDeleteContact(\'' + c.contact_id + '\', \'' + escapeHtml(c.nama) + '\')">Hapus</button></td></tr>';
+    }).join('') + '</tbody></table></div>';
+    container.innerHTML = summaryHtml + '<div class="glass-panel"><div class="panel-header"><div class="panel-title">Daftar Kontak</div><div style="display:flex;gap:8px;"><select class="form-control" style="width:auto;padding:7px 10px;" onchange="changeContactFilter(this.value)"><option value="ALL"' + (APP_STATE.contactFilter === 'ALL' ? ' selected' : '') + '>Semua</option><option value="Kreditur"' + (APP_STATE.contactFilter === 'Kreditur' ? ' selected' : '') + '>Kreditur</option><option value="Debitur"' + (APP_STATE.contactFilter === 'Debitur' ? ' selected' : '') + '>Debitur</option><option value="Keduanya"' + (APP_STATE.contactFilter === 'Keduanya' ? ' selected' : '') + '>Keduanya</option></select><button class="btn btn-primary btn-sm" onclick="openAddContactModal()">+ Tambah</button></div></div>' + bodyHtml + '</div>';
+  }
+
+  function openAddContactModal() {
+    openModal('Tambah Kontak', '<div class="form-group"><label class="form-label">Nama *</label><input id="fCntName" type="text" class="form-control"></div><div class="form-group"><label class="form-label">Kategori *</label><select id="fCntCat" class="form-control"><option value="Kreditur">Kreditur</option><option value="Debitur">Debitur</option><option value="Keduanya">Keduanya</option></select></div><div class="form-group"><label class="form-label">Telepon</label><input id="fCntPhone" type="text" class="form-control"></div><div class="form-group"><label class="form-label">Alamat</label><input id="fCntAddr" type="text" class="form-control"></div><div class="form-group"><label class="form-label">Catatan</label><textarea id="fCntNote" class="form-control" rows="2"></textarea></div>', '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-primary" onclick="submitCreateContact()">Simpan</button>');
+  }
+
+  function submitCreateContact() {
+    callServer('createContact', [{ nama: document.getElementById('fCntName').value.trim(), kategori_kontak: document.getElementById('fCntCat').value, nomor_telepon: document.getElementById('fCntPhone').value.trim(), alamat: document.getElementById('fCntAddr').value.trim(), catatan: document.getElementById('fCntNote').value.trim() }], { loadingText: 'Menyimpan...' }).then(function (res) {
+      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadContactsView(); } else showToast((res && res.message) || 'Gagal.', 'error');
+    });
+  }
+
+  function openEditContactModal(id) {
+    const c = APP_STATE.currentContacts.find(function (x) { return x.contact_id === id; });
+    if (!c) return;
+    openModal('Edit Kontak', '<div class="form-group"><label class="form-label">Nama *</label><input id="eCntName" type="text" class="form-control" value="' + escapeHtml(c.nama) + '"></div><div class="form-group"><label class="form-label">Kategori *</label><select id="eCntCat" class="form-control">' + ['Kreditur','Debitur','Keduanya'].map(function (k) { return '<option value="' + k + '"' + (c.kategori_kontak === k ? ' selected' : '') + '>' + k + '</option>'; }).join('') + '</select></div><div class="form-group"><label class="form-label">Telepon</label><input id="eCntPhone" type="text" class="form-control" value="' + escapeHtml(c.nomor_telepon) + '"></div><div class="form-group"><label class="form-label">Alamat</label><input id="eCntAddr" type="text" class="form-control" value="' + escapeHtml(c.alamat) + '"></div><div class="form-group"><label class="form-label">Catatan</label><textarea id="eCntNote" class="form-control" rows="2">' + escapeHtml(c.catatan) + '</textarea></div>', '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-primary" onclick="submitUpdateContact(\'' + id + '\')">Simpan</button>');
+  }
+
+  function submitUpdateContact(id) {
+    callServer('updateContact', [{ contact_id: id, nama: document.getElementById('eCntName').value.trim(), kategori_kontak: document.getElementById('eCntCat').value, nomor_telepon: document.getElementById('eCntPhone').value.trim(), alamat: document.getElementById('eCntAddr').value.trim(), catatan: document.getElementById('eCntNote').value.trim() }], { loadingText: 'Memperbarui...' }).then(function (res) {
+      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadContactsView(); } else showToast((res && res.message) || 'Gagal.', 'error');
+    });
+  }
+
+  function confirmDeleteContact(id, nama) {
+    openModal('Konfirmasi Hapus', '<p style="color:#E2D8D5;">Hapus kontak <strong>' + escapeHtml(nama) + '</strong>?</p>', '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-secondary" onclick="submitDeleteContact(\'' + id + '\')">Ya, Hapus</button>');
+  }
+
+  function submitDeleteContact(id) {
+    callServer('deleteContact', [id], { loadingText: 'Menghapus...' }).then(function (res) {
+      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadContactsView(); } else showToast((res && res.message) || 'Gagal.', 'error');
+    });
+  }
+
+  /* ================= MODUL PEMBAYARAN TERPUSAT (FULL + ALOKASI) ================= */
+  function loadPaymentsView() {
+    const container = document.getElementById('payment-view-container');
+    if (!container) return;
+    Promise.all([callServer('getAllPayments', [APP_STATE.paymentFilter], { loadingText: 'Memuat pembayaran...' }), callServer('getPaymentFormOptions', [], { loading: false })]).then(function (results) {
+      if (results[1] && results[1].success) APP_STATE.paymentOptions = results[1].data || { debts: [], receivables: [] };
+      if (!results[0] || !results[0].success) return;
+      renderPaymentsView(container, results[0].data);
+    });
+  }
+
+  function changePaymentFilter(val) { APP_STATE.paymentFilter = val; loadPaymentsView(); }
+
+  function renderPaymentsView(container, data) {
+    const s = data.summary || {};
+    const items = data.items || [];
+    const summaryHtml = '<div class="cards-grid-3"><div class="stat-card"><div class="stat-label">Transaksi</div><div class="stat-value">' + (s.totalTransaksi || 0) + '</div></div><div class="stat-card"><div class="stat-label">Bayar Hutang</div><div class="stat-value" style="color:#E2D8D5;">' + formatRupiah(s.totalBayarHutang) + '</div></div><div class="stat-card"><div class="stat-label">Terima Piutang</div><div class="stat-value" style="color:#C6A66B;">' + formatRupiah(s.totalTerimaPiutang) + '</div></div></div>';
+    const tableHtml = items.length === 0 ? '<div class="empty-state">Belum ada transaksi</div>' : '<div class="table-responsive"><table class="data-table"><thead><tr><th>Tanggal</th><th>Jenis</th><th>Nama</th><th>Nominal</th><th>Metode</th><th>Detail</th></tr></thead><tbody>' + items.map(function (p) {
+      return '<tr><td>' + escapeHtml(p.tanggal_transaksi) + '</td><td>' + getStatusBadgeHtml(p.jenis_transaksi) + '</td><td><strong>' + escapeHtml(p.nama_target) + '</strong></td><td><strong>' + formatRupiah(p.nominal) + '</strong></td><td>' + escapeHtml(p.metode) + '</td><td><button class="btn btn-outline btn-sm" onclick="openPaymentAllocationModal(\'' + p.payment_id + '\')">Alokasi (' + p.allocations_count + ')</button></td></tr>';
+    }).join('') + '</tbody></table></div>';
+    container.innerHTML = summaryHtml + '<div class="glass-panel"><div class="panel-header"><div class="panel-title">Riwayat Pembayaran Terpusat</div><div style="display:flex;gap:8px;"><select class="form-control" style="width:auto;padding:7px 10px;" onchange="changePaymentFilter(this.value)"><option value="ALL"' + (APP_STATE.paymentFilter === 'ALL' ? ' selected' : '') + '>Semua</option><option value="Bayar Hutang"' + (APP_STATE.paymentFilter === 'Bayar Hutang' ? ' selected' : '') + '>Bayar Hutang</option><option value="Terima Piutang"' + (APP_STATE.paymentFilter === 'Terima Piutang' ? ' selected' : '') + '>Terima Piutang</option></select><button class="btn btn-primary btn-sm" onclick="openCentralPaymentModal()">+ Catat Pembayaran</button></div></div>' + tableHtml + '</div>';
+  }
+
+  function openCentralPaymentModal() {
+    openModal('Catat Pembayaran Terpusat', '<div class="form-group"><label class="form-label">Jenis *</label><select id="cpType" class="form-control" onchange="renderCentralPaymentTargets()"><option value="Bayar Hutang" selected>Bayar Hutang</option><option value="Terima Piutang">Terima Piutang</option></select></div><div class="form-group"><label id="cpTargetLabel" class="form-label">Pilih Hutang *</label><select id="cpTarget" class="form-control" onchange="syncCentralPaymentMax()"></select></div><div id="cpTargetInfo" style="font-size:12px;color:#C6A66B;margin:-6px 0 14px;"></div><div class="form-group"><label class="form-label">Tanggal *</label><input id="cpDate" type="date" value="' + getTodayInputDate() + '" class="form-control"></div><div class="form-group"><label class="form-label">Nominal *</label><input id="cpAmount" type="number" min="1" class="form-control"></div><div class="form-group"><label class="form-label">Metode *</label><select id="cpMethod" class="form-control"><option value="Transfer">Transfer</option><option value="Tunai">Tunai</option><option value="QRIS">QRIS</option><option value="Lainnya">Lainnya</option></select></div><div class="form-group"><label class="form-label">Keterangan</label><textarea id="cpNote" class="form-control" rows="2"></textarea></div>', '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-primary" onclick="submitCentralPayment()">Simpan</button>');
+    renderCentralPaymentTargets();
+  }
+
+  function renderCentralPaymentTargets() {
+    const type = document.getElementById('cpType').value;
+    const selectEl = document.getElementById('cpTarget');
+    document.getElementById('cpTargetLabel').textContent = type === 'Bayar Hutang' ? 'Pilih Hutang *' : 'Pilih Piutang *';
+    const list = type === 'Bayar Hutang' ? (APP_STATE.paymentOptions.debts || []) : (APP_STATE.paymentOptions.receivables || []);
+    selectEl.innerHTML = list.length === 0 ? '<option value="">Tidak ada data aktif</option>' : list.map(function (x) {
+      return type === 'Bayar Hutang'
+        ? '<option value="' + escapeHtml(x.debt_id) + '" data-sisa="' + x.sisa_kewajiban + '" data-default="' + Math.min(x.nominal_cicilan, x.sisa_kewajiban) + '">' + escapeHtml(x.nama_utang) + '</option>'
+        : '<option value="' + escapeHtml(x.receivable_id) + '" data-sisa="' + x.sisa_piutang + '" data-default="' + x.sisa_piutang + '">' + escapeHtml(x.nama_piutang) + '</option>';
+    }).join('');
+    syncCentralPaymentMax();
+  }
+
+  function syncCentralPaymentMax() {
+    const opt = document.getElementById('cpTarget').selectedOptions[0];
+    if (!opt) return;
+    const sisa = Number(opt.getAttribute('data-sisa')) || 0;
+    document.getElementById('cpTargetInfo').innerHTML = sisa > 0 ? 'Sisa: <strong>' + formatRupiah(sisa) + '</strong>' : '';
+    document.getElementById('cpAmount').value = Number(opt.getAttribute('data-default')) || '';
+  }
+
+  function submitCentralPayment() {
+    const type = document.getElementById('cpType').value;
+    const targetId = document.getElementById('cpTarget').value;
+    const fn = type === 'Bayar Hutang' ? 'recordDebtPayment' : 'recordReceivablePayment';
+    const payload = type === 'Bayar Hutang'
+      ? { debt_id: targetId, tanggal_transaksi: document.getElementById('cpDate').value, nominal: Number(document.getElementById('cpAmount').value), metode: document.getElementById('cpMethod').value, keterangan: document.getElementById('cpNote').value.trim() }
+      : { receivable_id: targetId, tanggal_transaksi: document.getElementById('cpDate').value, nominal: Number(document.getElementById('cpAmount').value), metode: document.getElementById('cpMethod').value, keterangan: document.getElementById('cpNote').value.trim() };
+    callServer(fn, [payload], { loadingText: 'Memproses...' }).then(function (res) {
+      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadPaymentsView(); } else showToast((res && res.message) || 'Gagal.', 'error');
+    });
+  }
+
+  function openPaymentAllocationModal(paymentId) {
+    callServer('getPaymentAllocations', [paymentId], { loadingText: 'Memuat...' }).then(function (res) {
+      if (!res || !res.success) return;
+      const rows = (res.data.allocations || []).map(function (a) { return '<tr><td>' + escapeHtml(a.allocation_id) + '</td><td>' + escapeHtml(a.jenis_target) + '</td><td>' + (a.periode_ke !== '-' ? 'Ke-' + a.periode_ke : '-') + '</td><td>' + formatRupiah(a.nominal_alokasi) + '</td><td>' + getStatusBadgeHtml(a.status_cicilan) + '</td></tr>'; }).join('');
+      openModal('Rincian Alokasi', '<div class="table-responsive"><table class="data-table" style="min-width:100%;"><thead><tr><th>ID</th><th>Target</th><th>Periode</th><th>Nominal</th><th>Status</th></tr></thead><tbody>' + rows + '</tbody></table></div>', '<button class="btn btn-outline" onclick="closeModal()">Tutup</button>');
+    });
+  }
+</script>
