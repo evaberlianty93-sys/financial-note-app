@@ -323,19 +323,40 @@
     document.getElementById('appModal').classList.remove('show');
   }
 
-  /* ================= KOMUNIKASI BACKEND ================= */
+ /* ================= KOMUNIKASI BACKEND ================= */
   function callServer(functionName, argsArray, options) {
     const opts = options || {};
     if (opts.loading !== false) showLoading(opts.loadingText || 'Memuat data...');
     return new Promise(function (resolve, reject) {
-      google.script.run
-        .withSuccessHandler(function (res) { if (opts.loading !== false) hideLoading(); resolve(res); })
-        .withFailureHandler(function (err) {
-          if (opts.loading !== false) hideLoading();
-          showToast((err && err.message) || 'Terjadi kesalahan koneksi ke server.', 'error');
-          reject(err);
-        })
-        [functionName].apply(null, argsArray || []);
+      const runner = (typeof google !== 'undefined' && google.script && google.script.run)
+        ? google.script.run
+            .withSuccessHandler(function (res) {
+              if (opts.loading !== false) hideLoading();
+              resolve(res);
+            })
+            .withFailureHandler(function (err) {
+              if (opts.loading !== false) hideLoading();
+              showToast((err && err.message) || 'Terjadi kesalahan koneksi ke server.', 'error');
+              reject(err);
+            })
+        : null;
+
+      const targetFn = runner && runner[functionName];
+      if (typeof targetFn !== 'function') {
+        if (opts.loading !== false) hideLoading();
+        const msg = 'Fungsi backend "' + functionName + '" tidak ditemukan di Google Apps Script.';
+        showToast(msg, 'error');
+        reject(new Error(msg));
+        return;
+      }
+
+      try {
+        targetFn.apply(runner, argsArray || []);
+      } catch (err) {
+        if (opts.loading !== false) hideLoading();
+        showToast((err && err.message) || 'Gagal memanggil fungsi server.', 'error');
+        reject(err);
+      }
     });
   }
 
@@ -1049,14 +1070,35 @@
     });
   }
 
-  /* ================= MODUL PEMBAYARAN TERPUSAT (FULL + ALOKASI) ================= */
+  /* ================= MODUL PEMBAYARAN TERPUSAT (FULL + ALOKASI + EDIT/HAPUS) ================= */
   function loadPaymentsView() {
     const container = document.getElementById('payment-view-container');
     if (!container) return;
-    Promise.all([callServer('getAllPayments', [APP_STATE.paymentFilter], { loadingText: 'Memuat pembayaran...' }), callServer('getPaymentFormOptions', [], { loading: false })]).then(function (results) {
-      if (results[1] && results[1].success) APP_STATE.paymentOptions = results[1].data || { debts: [], receivables: [] };
-      if (!results[0] || !results[0].success) return;
-      renderPaymentsView(container, results[0].data);
+
+    const paymentsPromise = callServer('getAllPayments', [APP_STATE.paymentFilter], {
+      loadingText: 'Memuat pembayaran...'
+    });
+
+    const optionsPromise = callServer('getPaymentFormOptions', [], { loading: false })
+      .catch(function () {
+        return { success: false, data: { debts: [], receivables: [] } };
+      });
+
+    Promise.all([paymentsPromise, optionsPromise]).then(function (results) {
+      const payRes = results[0];
+      const optRes = results[1];
+
+      if (optRes && optRes.success && optRes.data) {
+        APP_STATE.paymentOptions = optRes.data;
+      }
+      if (!payRes || !payRes.success) {
+        showToast((payRes && payRes.message) || 'Gagal memuat pembayaran.', 'error');
+        return;
+      }
+      APP_STATE.currentPayments = (payRes.data && payRes.data.items) || [];
+      renderPaymentsView(container, payRes.data);
+    }).catch(function () {
+      hideLoading();
     });
   }
 
@@ -1065,15 +1107,62 @@
   function renderPaymentsView(container, data) {
     const s = data.summary || {};
     const items = data.items || [];
-    const summaryHtml = '<div class="cards-grid-3"><div class="stat-card"><div class="stat-label">Transaksi</div><div class="stat-value">' + (s.totalTransaksi || 0) + '</div></div><div class="stat-card"><div class="stat-label">Bayar Hutang</div><div class="stat-value" style="color:#E2D8D5;">' + formatRupiah(s.totalBayarHutang) + '</div></div><div class="stat-card"><div class="stat-label">Terima Piutang</div><div class="stat-value" style="color:#C6A66B;">' + formatRupiah(s.totalTerimaPiutang) + '</div></div></div>';
-    const tableHtml = items.length === 0 ? '<div class="empty-state">Belum ada transaksi</div>' : '<div class="table-responsive"><table class="data-table"><thead><tr><th>Tanggal</th><th>Jenis</th><th>Nama</th><th>Nominal</th><th>Metode</th><th>Detail</th></tr></thead><tbody>' + items.map(function (p) {
-      return '<tr><td>' + escapeHtml(p.tanggal_transaksi) + '</td><td>' + getStatusBadgeHtml(p.jenis_transaksi) + '</td><td><strong>' + escapeHtml(p.nama_target) + '</strong></td><td><strong>' + formatRupiah(p.nominal) + '</strong></td><td>' + escapeHtml(p.metode) + '</td><td><button class="btn btn-outline btn-sm" onclick="openPaymentAllocationModal(\'' + p.payment_id + '\')">Alokasi (' + p.allocations_count + ')</button></td></tr>';
-    }).join('') + '</tbody></table></div>';
-    container.innerHTML = summaryHtml + '<div class="glass-panel"><div class="panel-header"><div class="panel-title">Riwayat Pembayaran Terpusat</div><div style="display:flex;gap:8px;"><select class="form-control" style="width:auto;padding:7px 10px;" onchange="changePaymentFilter(this.value)"><option value="ALL"' + (APP_STATE.paymentFilter === 'ALL' ? ' selected' : '') + '>Semua</option><option value="Bayar Hutang"' + (APP_STATE.paymentFilter === 'Bayar Hutang' ? ' selected' : '') + '>Bayar Hutang</option><option value="Terima Piutang"' + (APP_STATE.paymentFilter === 'Terima Piutang' ? ' selected' : '') + '>Terima Piutang</option></select><button class="btn btn-primary btn-sm" onclick="openCentralPaymentModal()">+ Catat Pembayaran</button></div></div>' + tableHtml + '</div>';
+    const summaryHtml =
+      '<div class="cards-grid-3">' +
+        '<div class="stat-card"><div class="stat-label">Transaksi</div><div class="stat-value">' + (s.totalTransaksi || 0) + '</div></div>' +
+        '<div class="stat-card"><div class="stat-label">Bayar Hutang</div><div class="stat-value" style="color:#E2D8D5;">' + formatRupiah(s.totalBayarHutang) + '</div></div>' +
+        '<div class="stat-card"><div class="stat-label">Terima Piutang</div><div class="stat-value" style="color:#C6A66B;">' + formatRupiah(s.totalTerimaPiutang) + '</div></div>' +
+      '</div>';
+
+    const tableHtml = items.length === 0
+      ? '<div class="empty-state">Belum ada transaksi</div>'
+      : '<div class="table-responsive"><table class="data-table"><thead><tr><th>Tanggal</th><th>Jenis</th><th>Nama</th><th>Nominal</th><th>Metode</th><th>Aksi</th></tr></thead><tbody>' +
+        items.map(function (p) {
+          return '<tr>' +
+            '<td>' + escapeHtml(p.tanggal_transaksi) + '</td>' +
+            '<td>' + getStatusBadgeHtml(p.jenis_transaksi) + '</td>' +
+            '<td><strong>' + escapeHtml(p.nama_target) + '</strong></td>' +
+            '<td><strong>' + formatRupiah(p.nominal) + '</strong></td>' +
+            '<td>' + escapeHtml(p.metode) + '</td>' +
+            '<td style="white-space:nowrap;">' +
+              '<button class="btn btn-outline btn-sm" onclick="openPaymentAllocationModal(\'' + p.payment_id + '\')">Alokasi (' + p.allocations_count + ')</button> ' +
+              '<button class="btn btn-outline btn-sm" onclick="openEditPaymentModal(\'' + p.payment_id + '\')">Edit</button> ' +
+              '<button class="btn btn-outline btn-sm" style="color:#F0B5B5;" onclick="confirmDeletePayment(\'' + p.payment_id + '\', \'' + escapeHtml(p.nama_target) + '\')">Hapus</button>' +
+            '</td>' +
+          '</tr>';
+        }).join('') +
+        '</tbody></table></div>';
+
+    container.innerHTML =
+      summaryHtml +
+      '<div class="glass-panel">' +
+        '<div class="panel-header">' +
+          '<div class="panel-title">Riwayat Pembayaran Terpusat</div>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+            '<select class="form-control" style="width:auto;padding:7px 10px;" onchange="changePaymentFilter(this.value)">' +
+              '<option value="ALL"' + (APP_STATE.paymentFilter === 'ALL' ? ' selected' : '') + '>Semua</option>' +
+              '<option value="Bayar Hutang"' + (APP_STATE.paymentFilter === 'Bayar Hutang' ? ' selected' : '') + '>Bayar Hutang</option>' +
+              '<option value="Terima Piutang"' + (APP_STATE.paymentFilter === 'Terima Piutang' ? ' selected' : '') + '>Terima Piutang</option>' +
+            '</select>' +
+            '<button class="btn btn-primary btn-sm" onclick="openCentralPaymentModal()">+ Catat Pembayaran</button>' +
+          '</div>' +
+        '</div>' +
+        tableHtml +
+      '</div>';
   }
 
   function openCentralPaymentModal() {
-    openModal('Catat Pembayaran Terpusat', '<div class="form-group"><label class="form-label">Jenis *</label><select id="cpType" class="form-control" onchange="renderCentralPaymentTargets()"><option value="Bayar Hutang" selected>Bayar Hutang</option><option value="Terima Piutang">Terima Piutang</option></select></div><div class="form-group"><label id="cpTargetLabel" class="form-label">Pilih Hutang *</label><select id="cpTarget" class="form-control" onchange="syncCentralPaymentMax()"></select></div><div id="cpTargetInfo" style="font-size:12px;color:#C6A66B;margin:-6px 0 14px;"></div><div class="form-group"><label class="form-label">Tanggal *</label><input id="cpDate" type="date" value="' + getTodayInputDate() + '" class="form-control"></div><div class="form-group"><label class="form-label">Nominal *</label><input id="cpAmount" type="number" min="1" class="form-control"></div><div class="form-group"><label class="form-label">Metode *</label><select id="cpMethod" class="form-control"><option value="Transfer">Transfer</option><option value="Tunai">Tunai</option><option value="QRIS">QRIS</option><option value="Lainnya">Lainnya</option></select></div><div class="form-group"><label class="form-label">Keterangan</label><textarea id="cpNote" class="form-control" rows="2"></textarea></div>', '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-primary" onclick="submitCentralPayment()">Simpan</button>');
+    openModal(
+      'Catat Pembayaran Terpusat',
+      '<div class="form-group"><label class="form-label">Jenis *</label><select id="cpType" class="form-control" onchange="renderCentralPaymentTargets()"><option value="Bayar Hutang" selected>Bayar Hutang</option><option value="Terima Piutang">Terima Piutang</option></select></div>' +
+      '<div class="form-group"><label id="cpTargetLabel" class="form-label">Pilih Hutang *</label><select id="cpTarget" class="form-control" onchange="syncCentralPaymentMax()"></select></div>' +
+      '<div id="cpTargetInfo" style="font-size:12px;color:#C6A66B;margin:-6px 0 14px;"></div>' +
+      '<div class="form-group"><label class="form-label">Tanggal *</label><input id="cpDate" type="date" value="' + getTodayInputDate() + '" class="form-control"></div>' +
+      '<div class="form-group"><label class="form-label">Nominal *</label><input id="cpAmount" type="number" min="1" class="form-control"></div>' +
+      '<div class="form-group"><label class="form-label">Metode *</label><select id="cpMethod" class="form-control"><option value="Transfer">Transfer</option><option value="Tunai">Tunai</option><option value="QRIS">QRIS</option><option value="Lainnya">Lainnya</option></select></div>' +
+      '<div class="form-group"><label class="form-label">Keterangan</label><textarea id="cpNote" class="form-control" rows="2"></textarea></div>',
+      '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-primary" onclick="submitCentralPayment()">Simpan</button>'
+    );
     renderCentralPaymentTargets();
   }
 
@@ -1106,7 +1195,54 @@
       ? { debt_id: targetId, tanggal_transaksi: document.getElementById('cpDate').value, nominal: Number(document.getElementById('cpAmount').value), metode: document.getElementById('cpMethod').value, keterangan: document.getElementById('cpNote').value.trim() }
       : { receivable_id: targetId, tanggal_transaksi: document.getElementById('cpDate').value, nominal: Number(document.getElementById('cpAmount').value), metode: document.getElementById('cpMethod').value, keterangan: document.getElementById('cpNote').value.trim() };
     callServer(fn, [payload], { loadingText: 'Memproses...' }).then(function (res) {
-      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadPaymentsView(); } else showToast((res && res.message) || 'Gagal.', 'error');
+      if (res && res.success) { closeModal(); showToast(res.message, 'success'); loadPaymentsView(); }
+      else showToast((res && res.message) || 'Gagal.', 'error');
+    });
+  }
+
+  function openEditPaymentModal(paymentId) {
+    const p = (APP_STATE.currentPayments || []).find(function (x) { return x.payment_id === paymentId; });
+    if (!p) return;
+    const methods = ['Transfer', 'Tunai', 'QRIS', 'Lainnya'];
+    openModal(
+      'Edit Pembayaran',
+      '<div class="form-group"><label class="form-label">Target</label><input type="text" class="form-control" value="' + escapeHtml(p.nama_target || '') + '" disabled></div>' +
+      '<div class="form-group"><label class="form-label">Tanggal *</label><input id="ePayDate" type="date" value="' + indoDateToInput(p.tanggal_transaksi) + '" class="form-control"></div>' +
+      '<div class="form-group"><label class="form-label">Nominal (Rp) *</label><input id="ePayAmount" type="number" min="1" value="' + (Number(p.nominal) || 0) + '" class="form-control"></div>' +
+      '<div class="form-group"><label class="form-label">Metode *</label><select id="ePayMethod" class="form-control">' +
+        methods.map(function (m) { return '<option value="' + m + '"' + (p.metode === m ? ' selected' : '') + '>' + m + '</option>'; }).join('') +
+      '</select></div>' +
+      '<div class="form-group"><label class="form-label">Keterangan</label><textarea id="ePayNote" class="form-control" rows="2">' + escapeHtml(p.keterangan || '') + '</textarea></div>',
+      '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-primary" onclick="submitUpdatePayment(\'' + paymentId + '\')">Simpan</button>'
+    );
+  }
+
+  function submitUpdatePayment(paymentId) {
+    const payload = {
+      payment_id: paymentId,
+      tanggal_transaksi: document.getElementById('ePayDate').value,
+      nominal: Number(document.getElementById('ePayAmount').value),
+      metode: document.getElementById('ePayMethod').value,
+      keterangan: document.getElementById('ePayNote').value.trim()
+    };
+    callServer('updatePayment', [payload], { loadingText: 'Memperbarui pembayaran...' }).then(function (res) {
+      if (res && res.success) { closeModal(); showToast(res.message || 'Pembayaran diperbarui.', 'success'); loadPaymentsView(); }
+      else showToast((res && res.message) || 'Gagal memperbarui pembayaran.', 'error');
+    });
+  }
+
+  function confirmDeletePayment(paymentId, namaTarget) {
+    openModal(
+      'Konfirmasi Hapus',
+      '<p style="color:#E2D8D5;">Hapus pembayaran untuk <strong>' + escapeHtml(namaTarget || paymentId) + '</strong>?</p>',
+      '<button class="btn btn-outline" onclick="closeModal()">Batal</button><button class="btn btn-secondary" onclick="submitDeletePayment(\'' + paymentId + '\')">Ya, Hapus</button>'
+    );
+  }
+
+  function submitDeletePayment(paymentId) {
+    callServer('deletePayment', [paymentId], { loadingText: 'Menghapus pembayaran...' }).then(function (res) {
+      if (res && res.success) { closeModal(); showToast(res.message || 'Pembayaran dihapus.', 'success'); loadPaymentsView(); }
+      else showToast((res && res.message) || 'Gagal menghapus pembayaran.', 'error');
     });
   }
 
